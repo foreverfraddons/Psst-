@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerFullView", 8) end
+if S.ModuleRev then S:ModuleRev("MessengerFullView", 9) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local FV = {}
 own.FV = FV
@@ -46,6 +46,23 @@ local function build()
   f.onlineL = K.Text(list, 11, C.muted); f.onlineL:SetPoint("TOPLEFT", search, "BOTTOMLEFT", 0, -8); f.onlineL:SetText("Online now")
   f.online = CreateFrame("Frame", nil, list)
   f.online:SetPoint("TOPLEFT", f.onlineL, "BOTTOMLEFT", 0, -5); f.online:SetSize(LIST_W - 16, 34)
+  -- (2.2.3) more than fit: mouse wheel scrolls the row; arrows at the ends that have more
+  f.onlineOff = 0
+  local function arrow(dir)
+    local a = CreateFrame("Button", nil, f.online)
+    a:SetSize(14, 32)
+    a.bg = K.RFill(a, K.C().head, 5)
+    a.fs = K.Text(a, 13, K.C().btn); a.fs:SetPoint("CENTER", 0, 1); a.fs:SetText(dir < 0 and "<" or ">")
+    a:SetScript("OnClick", function() FV.ScrollOnline(dir * math.max(1, (f.onlinePage or 1) - 1)) end)
+    a:SetScript("OnEnter", function(me) K.Color(me.fs, K.C().accent) end)
+    a:SetScript("OnLeave", function(me) K.Color(me.fs, K.C().btn) end)
+    a:Hide()
+    return a
+  end
+  f.onlineL2, f.onlineR = arrow(-1), arrow(1)
+  f.onlineL2:SetPoint("LEFT", 0, 0); f.onlineR:SetPoint("RIGHT", 0, 0)
+  f.online:EnableMouseWheel(true)
+  f.online:SetScript("OnMouseWheel", function(_, d) FV.ScrollOnline(d > 0 and -1 or 1) end)
   f.onlineBtns = {}
   local ol = K.Line(list, C.line); ol:SetPoint("TOPLEFT", f.online, "BOTTOMLEFT", -8, -7); ol:SetPoint("RIGHT", list, "RIGHT", -1, 0)
   f.rowsBox = K.Scroll(list)
@@ -235,9 +252,17 @@ function FV.RenderList()
   table.sort(cts, function(a2, b2) local oa, ob = S.PersonOnline and S.PersonOnline(a2) == true, S.PersonOnline and S.PersonOnline(b2) == true; if oa ~= ob then return oa end; return short(a2) < short(b2) end)
   for _, m in ipairs(cts) do on[#on + 1] = m end
   for _, c in ipairs(list) do consider(c.with) end
-  local maxN = math.floor(((f.online:GetWidth() or 220) + 8) / 40)
-  for i, name in ipairs(on) do
-    if i > maxN then break end
+  local W = f.online:GetWidth() or 220
+  local maxN = math.floor((W + 8) / 40)
+  local more = #on > maxN
+  local x0 = more and 16 or 0
+  if more then maxN = math.max(1, math.floor((W + 8 - 32) / 40)) end
+  f.onlineTotal, f.onlinePage = #on, maxN
+  f.online:EnableMouseWheel(more)
+  f.onlineOff = math.max(0, math.min(f.onlineOff or 0, math.max(0, #on - maxN)))
+  local shown = {}
+  for k = f.onlineOff + 1, math.min(#on, f.onlineOff + maxN) do shown[#shown + 1] = on[k] end
+  for i, name in ipairs(shown) do
     local b = f.onlineBtns[i]
     if not b then
       b = CreateFrame("Button", nil, f.online); b:SetSize(32, 32)
@@ -256,11 +281,24 @@ function FV.RenderList()
       f.onlineBtns[i] = b
     end
     b.who = name
-    b:ClearAllPoints(); b:SetPoint("LEFT", (i - 1) * 40, 0)
+    b:ClearAllPoints(); b:SetPoint("LEFT", x0 + (i - 1) * 40, 0)
     b.av:SetPerson(name)
     b:Show()
   end
   if #on == 0 then f.onlineL:SetText("Contacts - none yet (right-click someone to add)") else f.onlineL:SetText("Contacts and online now") end
+  local C = K.C()
+  f.onlineL2:SetShown(f.onlineOff > 0)
+  f.onlineR:SetShown(f.onlineOff + #shown < #on)
+  for _, a in ipairs({ f.onlineL2, f.onlineR }) do
+    a.bg:SetColorTexture(C.head[1], C.head[2], C.head[3], 0.92); K.Color(a.fs, C.btn)
+    a:SetFrameLevel((f.online:GetFrameLevel() or 1) + 8)
+  end
+end
+function FV.ScrollOnline(n)
+  if not f then return end
+  local maxOff = math.max(0, (f.onlineTotal or 0) - (f.onlinePage or 0))
+  local o = math.max(0, math.min(maxOff, (f.onlineOff or 0) + n))
+  if o ~= f.onlineOff then f.onlineOff = o; FV.RenderList() end
 end
 
 -- the chat ----------------------------------------------------------------

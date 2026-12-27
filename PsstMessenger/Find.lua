@@ -9,7 +9,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerFind", 5) end
+if S.ModuleRev then S:ModuleRev("MessengerFind", 6) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local F = {}
 own.F = F
@@ -102,16 +102,48 @@ function F.ContactStrip(parent, size, onPick)
   add.ring = add:CreateTexture(nil, "BORDER"); add.ring:SetAllPoints(); K.Tex(add.ring, UI.MEDIA .. "UI\\ring")
   add.hl:Hide()
   strip.add = add
+  -- (2.2.3) more contacts than fit: mouse wheel scrolls the row, and an arrow shows at each end
+  -- that has more (click it to page)
+  strip.offset = 0
+  local function arrow(dir)
+    local a = CreateFrame("Button", nil, strip)
+    a:SetSize(14, size)
+    a.bg = K.RFill(a, K.C().head, 6)
+    a.fs = K.Text(a, 14, K.C().btn); a.fs:SetPoint("CENTER", 0, 1); a.fs:SetText(dir < 0 and "<" or ">")
+    a:SetScript("OnClick", function() strip:Scroll(dir * math.max(1, (strip.page or 1) - 1)) end)
+    a:SetScript("OnEnter", function(me) K.Color(me.fs, K.C().accent) end)
+    a:SetScript("OnLeave", function(me) K.Color(me.fs, K.C().btn) end)
+    a:Hide()
+    return a
+  end
+  strip.left, strip.right = arrow(-1), arrow(1)
+  strip.left:SetPoint("TOPLEFT", 0, 0)
+  strip:EnableMouseWheel(true)
+  strip:SetScript("OnMouseWheel", function(self, d) self:Scroll(d > 0 and -1 or 1) end)
+  function strip:Scroll(n)
+    local maxOff = math.max(0, (self.total or 0) - (self.page or 0))
+    local o = math.max(0, math.min(maxOff, (self.offset or 0) + n))
+    if o ~= self.offset then self.offset = o; self:Render() end
+  end
   function strip:Render()
     local C = K.C()
     add.ring:SetVertexColor(C.line[1], C.line[2], C.line[3], 1)
     for _, b in ipairs(self.btns) do b:Hide() end
     local list = sortPeople(S.Contacts and S.Contacts() or {})
     local step = size + 8
-    local maxN = math.max(1, math.floor(((self:GetWidth() or 280) - step) / step))
+    local W = self:GetWidth() or 280
+    local maxN = math.max(1, math.floor((W - step) / step))
+    -- more than fit: keep a slot on each end for the arrows so they never cover a picture
+    local more = #list > maxN
+    local x0 = more and 16 or 0
+    if more then maxN = math.max(1, math.floor((W - step - 32) / step)) end
+    self.total, self.page = #list, maxN
+    self:EnableMouseWheel(more)
+    self.offset = math.max(0, math.min(self.offset or 0, math.max(0, #list - maxN)))
     local i = 0
-    for _, name in ipairs(list) do
+    for idx, name in ipairs(list) do
       if i >= maxN then break end
+      if idx > self.offset then
       i = i + 1
       local b = self.btns[i]
       if not b then
@@ -136,14 +168,23 @@ function F.ContactStrip(parent, size, onPick)
         self.btns[i] = b
       end
       b.who = name
-      b:ClearAllPoints(); b:SetPoint("TOPLEFT", (i - 1) * step, 0)
+      b:ClearAllPoints(); b:SetPoint("TOPLEFT", x0 + (i - 1) * step, 0)
       b.av:SetPerson(name)
       local nm = short(name):match("^(%S+)") or short(name)
       b.fs:SetText(nm)
       b:Show()
+      end
     end
-    add:ClearAllPoints(); add:SetPoint("TOPLEFT", i * step, 0)
+    add:ClearAllPoints(); add:SetPoint("TOPLEFT", x0 + i * step + (more and 12 or 0), 0)
     self.count = i
+    -- the arrows: before the first shown, after the last shown (over the edge of its picture)
+    self.left:SetShown(self.offset > 0)
+    self.right:SetShown(self.offset + i < #list)
+    self.right:ClearAllPoints(); self.right:SetPoint("TOPLEFT", x0 + i * step - 6, 0)
+    for _, a in ipairs({ self.left, self.right }) do
+      a.bg:SetColorTexture(C.head[1], C.head[2], C.head[3], 0.92); K.Color(a.fs, C.btn)
+      a:SetFrameLevel((self:GetFrameLevel() or 1) + 8)
+    end
   end
   return strip
 end
