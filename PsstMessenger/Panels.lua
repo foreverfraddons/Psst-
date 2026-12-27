@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPanels", 8) end
+if S.ModuleRev then S:ModuleRev("MessengerPanels", 9) end
 local UI, K, A = own.UI, own.K, own.A
 local P = {}
 own.P = P
@@ -255,6 +255,11 @@ function P.Thread(parent, opts)
     return t
   end
   function T:Render(toBottom)
+    -- (2.3.2) stay at the bottom: when you were at the bottom already, or the newest message is one
+    -- you just sent (it only lands here a moment after Send, when the game confirms the whisper) -
+    -- scrolled up to read older messages, a new one doesn't pull you down
+    local wasBottom = (sc:GetVerticalScroll() or 0) >= ((sc.child:GetHeight() or 0) - (sc:GetHeight() or 0)) - 24
+    local before = (self.who == self.countWho) and (self.lastKey or false) or nil
     for _, b in ipairs(self.bubbles) do b:Hide(); b.av:Hide() end
     for _, s in ipairs(self.seps) do s:Hide() end
     self.status:Hide(); self.typing:Hide()
@@ -329,7 +334,11 @@ function P.Thread(parent, opts)
       s:SetText("Nothing with \"" .. self.filter .. "\" in this chat."); s:Show()
     end
     sc.child:SetHeight(math.max(y + 6, sc:GetHeight() or 10))
-    if toBottom then sc:ToBottom() end
+    -- (a new newest message, by its id: in a chat at the whisper limit the count stays the same)
+    local key = last and (last.id or last._key or ((last.time or 0) .. ":" .. tostring(last.plain))) or false
+    local sentNow = before ~= nil and key ~= before and last ~= nil and last.who == ME()
+    self.lastKey, self.countWho = key, self.who
+    if toBottom or (not self.filter and (sentNow or (wasBottom and before ~= nil))) then sc:ToBottom() end
     if unreadSeen and not self.filter then
       if S.MsgMarkRead then S.MsgMarkRead(self.who) end
       Net.SendSeen(self.who)

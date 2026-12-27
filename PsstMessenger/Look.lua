@@ -6,7 +6,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerLook", 7) end
+if S.ModuleRev then S:ModuleRev("MessengerLook", 8) end
 local UI = own.UI
 local K = {}
 own.K = K
@@ -423,11 +423,20 @@ function K.Scroll(parent)
   sc:SetScript("OnMouseWheel", function(self, d)
     local max = math.max(0, (child:GetHeight() or 0) - (self:GetHeight() or 0))
     self:SetVerticalScroll(math.max(0, math.min(max, (self:GetVerticalScroll() or 0) - d * 40)))
+    self.wheeledAt = GetTime()
   end)
   sc:SetScript("OnSizeChanged", function(self, w) child:SetWidth(w or 10) end)
+  -- (2.3.2) the scroll frame learns its child's new height a frame later and holds the old limit until
+  -- then: tell it now, and go again next frame and a moment later (a new bubble's text height too)
   function sc:ToBottom()
-    local function go() self:SetVerticalScroll(math.max(0, (child:GetHeight() or 0) - (self:GetHeight() or 0))) end
-    go(); C_Timer.After(0, go)
+    local t0 = GetTime()
+    local function go(later)
+      -- (you rolled the wheel since: leave the view where you put it)
+      if later and self.wheeledAt and self.wheeledAt >= t0 then return end
+      if self.UpdateScrollChildRect then self:UpdateScrollChildRect() end
+      self:SetVerticalScroll(math.max(0, (child:GetHeight() or 0) - (self:GetHeight() or 0)))
+    end
+    go(); C_Timer.After(0, function() go(true) end); C_Timer.After(0.1, function() go(true) end)
   end
   return sc
 end
