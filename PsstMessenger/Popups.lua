@@ -6,7 +6,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPopups", 12) end
+if S.ModuleRev then S:ModuleRev("MessengerPopups", 13) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local PU = { wins = {}, order = {}, heads = {} }
 own.PU = PU
@@ -219,17 +219,21 @@ function PU.StopDrag()
   headsBox:StopMovingOrSizing()
   if headsBox.SetUserPlaced then pcall(headsBox.SetUserPlaced, headsBox, false) end
   local x, y = uiBottomLeft(headsBox)
-  if x then
-    local old = dockPos()
-    local side = old and old[3]
-    if side == nil then side = x + headSize() / 2 > (UIParent:GetWidth() or 1920) / 2 end
-    -- no room for the windows on that side: the other side
-    if side and x < W + 20 then side = false
-    elseif not side and x + headSize() + W + 20 > (UIParent:GetWidth() or 1920) then side = true end
-    G().msgDockPos = { math.floor(x + 0.5), math.floor(y + 0.5), side }
-  end
+  if x then PU.SetDockAt(x, y, true) end
   PU.draggedAt = GetTime()
   PU.Layout()
+end
+-- (2.3.0) the heads column's bottom-left at x, y (UIParent units): which side the windows go on is
+-- kept, or worked out (no room on that side: the other side). Used by dragging a bubble, the layout
+-- mode, The Collective and EllesmereUI's Unlock Mode. noLayout: the caller lays out.
+function PU.SetDockAt(x, y, noLayout)
+  local old = dockPos()
+  local side = old and old[3]
+  if side == nil then side = x + headSize() / 2 > (UIParent:GetWidth() or 1920) / 2 end
+  if side and x < W + 20 then side = false
+  elseif not side and x + headSize() + W + 20 > (UIParent:GetWidth() or 1920) then side = true end
+  G().msgDockPos = { math.floor(x + 0.5), math.floor(y + 0.5), side }
+  if not noLayout then PU.Layout() end
 end
 function PU.ResetDock() G().msgDockPos = nil; PU.Layout() end
 local function justDragged() return PU.draggedAt and GetTime() - PU.draggedAt < 0.25 end
@@ -324,6 +328,7 @@ find:SetScript("OnClick", function(self, btn)
       { text = "Psst!", title = true },
       { text = "Find someone", func = function() if own.F then own.F.Toggle(true) end end },
       { text = "Your chats", func = function() PU.ToggleInbox(true, find) end },
+      { text = "Move things around (layout mode)", func = function() if own.L then own.L.Enter() end end },
       { text = "Put back beside the chat box", disabled = not dockPos(), func = function() PU.ResetDock() end },
       { text = "Bigger", func = function() G().msgHeadSize = math.min(72, headSize() + 6); PU.Layout() end },
       { text = "Smaller", func = function() G().msgHeadSize = math.max(28, headSize() - 6); PU.Layout() end },
@@ -358,25 +363,43 @@ function PU.Layout()
   headsBox:SetSize(hs, math.max(hs, slots * (hs + 8) - 8))
   if dp and not dragging then headsBox:ClearAllPoints(); headsBox:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", dp[1], dp[2]) end
   local ref = dp and headsBox or a
-  local x = 8
+  -- (2.3.0) where chat windows open can have a spot of its own (layout mode): the first window sits
+  -- on it, more line up away from the middle of the screen; the bubbles then stay beside the chat box
+  local L = own.L
+  local ws = L and L.winSpot
+  local wx, wy
+  if ws and L.Get then wx, wy = L.Get("windows") end
+  local wleft = left
+  if wx then L.PutAt(ws, wx, wy); wleft = wx > 0 end
+  local x = wx and 0 or 8
   for _, who in ipairs(PU.order) do
     local w = PU.wins[who]
     if w and w.shown and not w.mini then
       local f = w.frame
       local offset = x
-      if w.sideOpen and ((w.sideDir == "left") == (not left)) then
+      if w.sideOpen and ((w.sideDir == "left") == (not wleft)) then
         -- the side panel opens toward the chat box / the heads: push this window out past it
         offset = x + SIDE_W + 8
       end
       f:ClearAllPoints()
-      if ref then
+      if wx then
+        if wleft then f:SetPoint("BOTTOMRIGHT", ws, "BOTTOMRIGHT", -offset, 0) else f:SetPoint("BOTTOMLEFT", ws, "BOTTOMLEFT", offset, 0) end
+      elseif ref then
         if left then f:SetPoint("BOTTOMRIGHT", ref, "BOTTOMLEFT", -offset, 0) else f:SetPoint("BOTTOMLEFT", ref, "BOTTOMRIGHT", offset, 0) end
       else
         f:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 380 + offset, 40)
       end
       A.Rebase(f)
-      x = offset + W + 8 + ((w.sideOpen and w.sideDir == (left and "left" or "right")) and (SIDE_W + 8) or 0)
+      x = offset + W + 8 + ((w.sideOpen and w.sideDir == (wleft and "left" or "right")) and (SIDE_W + 8) or 0)
     end
+  end
+  if wx then x = 8 end
+  if ws and not wx then
+    -- (2.3.0) not moved: the spot is where the first window opens (the layout mode's box shows it there)
+    ws:ClearAllPoints()
+    if ref then
+      if left then ws:SetPoint("BOTTOMRIGHT", ref, "BOTTOMLEFT", -8, 0) else ws:SetPoint("BOTTOMLEFT", ref, "BOTTOMRIGHT", 8, 0) end
+    else ws:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 388, 40) end
   end
   if not dp then
     headsBox:ClearAllPoints()
@@ -384,6 +407,10 @@ function PU.Layout()
       if left then headsBox:SetPoint("BOTTOMRIGHT", a, "BOTTOMLEFT", -x, 0) else headsBox:SetPoint("BOTTOMLEFT", a, "BOTTOMRIGHT", x, 0) end
     else headsBox:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 380 + x, 40) end
   end
+  if L and L.Fit then L.Fit() end
+  -- (the column grew or shrank, or moved with the chat box: parts of The Collective tied to it come along)
+  local hh = headsBox:GetHeight()
+  if L and L.Follow and (PU.lastHeadsH ~= hh or not dp) then PU.lastHeadsH = hh; L.Follow("heads") end
   -- the search bubble at the bottom, heads stacked above it
   local n = 0
   if find.size ~= hs then

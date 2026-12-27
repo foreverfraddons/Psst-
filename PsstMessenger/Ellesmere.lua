@@ -9,7 +9,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerEllesmere", 2) end
+if S.ModuleRev then S:ModuleRev("MessengerEllesmere", 3) end
 local UI = own.UI
 local EM = {}
 own.EM = EM
@@ -127,3 +127,57 @@ f:SetScript("OnEvent", function()
   register()
   C_Timer.After(1.5, function() if EM.Present() then EM.Apply() end end)
 end)
+
+---------------------------------------------------------------------------
+-- (2.3.0) EllesmereUI's Unlock Mode moves Psst!'s parts too: the Messages tab, the chat bubbles,
+-- where chat windows open and the message pop-up (as EverArrow does: only EllesmereUI's documented
+-- API - MakeUnlockElement, :RegisterUnlockElements(list, folder), :RegisterUnlockModeListener).
+-- The spots are the ones Psst!'s own layout mode keeps (Dock.lua, own.L). Called at login.
+---------------------------------------------------------------------------
+local unlockDone
+function EM.RegisterUnlock()
+  local e = EUI()
+  local L = own.L
+  if unlockDone or not (e and type(e.RegisterUnlockElements) == "function" and type(e.MakeUnlockElement) == "function" and L and L.PIECES) then return end
+  unlockDone = true
+  local list = {}
+  for i, p in ipairs(L.PIECES) do
+    local opts = {
+      key = "PsstMessenger_" .. p.key,
+      label = "Psst!: " .. p.label,
+      group = "Psst!",
+      order = i,
+      noInitHook = true,               -- (Psst! places its frames itself)
+      getFrame = function() local ok, f = pcall(p.frame); return ok and f or nil end,
+      getSize = function() local _, _, w, h = L.Spot(p.frame()); return w or 120, h or 30 end,
+      isHidden = function() return (p.on and not p.on()) or false end,
+      loadPos = function()
+        local x, y = L.GetPos(p)
+        if not x then return nil end
+        return { point = "CENTER", relPoint = "CENTER", x = x, y = y }
+      end,
+      savePos = function(_, point, relPoint, x, y)
+        if not point then return end
+        local f = p.frame()
+        if not f then return end
+        -- put it where Unlock Mode says, then keep its middle the way Psst! keeps every spot
+        pcall(function() f:ClearAllPoints(); f:SetPoint(point, UIParent, relPoint or point, x or 0, y or 0) end)
+        local cx, cy = L.Spot(f)
+        if cx then L.SetPos(p, cx, cy); pcall(p.apply) end
+      end,
+      clearPos = function() L.ClearPos(p); pcall(p.apply) end,
+      applyPos = function() pcall(p.apply) end,
+    }
+    local ok, made = pcall(e.MakeUnlockElement, opts)
+    list[#list + 1] = (ok and type(made) == "table") and made or opts
+  end
+  pcall(e.RegisterUnlockElements, e, list, NAME)
+  -- while Unlock Mode is open: the pop-up and the window spot show, so there is something to move
+  if type(e.RegisterUnlockModeListener) == "function" then
+    pcall(e.RegisterUnlockModeListener, e, NAME, function(active)
+      if active and L.Active() then L.Leave() end
+      L.Examples(active)
+      if not active then for _, p in ipairs(L.PIECES) do pcall(p.apply) end end
+    end)
+  end
+end

@@ -10,7 +10,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerDock", 10) end
+if S.ModuleRev then S:ModuleRev("MessengerDock", 11) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local D = {}
 own.D = D
@@ -163,9 +163,14 @@ tab:SetScript("OnClick", function(_, btn)
 end)
 function D.SetTab(on) tab.active = on and true or false; paintTab() end
 function D.PlaceTab()
-  bar:ClearAllPoints()
-  bar:SetPoint("BOTTOMRIGHT", proxy, "TOPRIGHT", 0, 2)
+  -- (2.3.0) moved in the layout mode: its own spot; else above the chat box's right end
+  local L = own.L
+  local x, y
+  if L and L.Get then x, y = L.Get("tab") end
+  if x then L.PutAt(bar, x, y) else bar:ClearAllPoints(); bar:SetPoint("BOTTOMRIGHT", proxy, "TOPRIGHT", 0, 2) end
   tab:ClearAllPoints(); tab:SetPoint("RIGHT", bar, "RIGHT", 0, 0)
+  if L and L.Fit then L.Fit() end
+  if L and L.Follow and not x then L.Follow("tab") end   -- (parts of The Collective tied to the tab come along)
 end
 function D.Apply()
   local on = G().msgTab ~= false
@@ -374,6 +379,7 @@ function D.OverHidden()
 end
 -- what the Messenger should be right now: alpha 0..1, and how fast to get there
 function D.MatchTarget()
+  if own.L and own.L.Active and own.L.Active() then return 1, 0.35 end   -- (2.3.0) not faded while you move things
   if D.kind ~= "ellesmere" or G().msgMatchChat == false or not D.panel then return 1 end
   local t = D.panel
   local cfg = euiCfg()
@@ -425,3 +431,495 @@ ev:SetScript("OnEvent", function(_, e)
   C_Timer.After(4, function() last = {}; follow() end)   -- EllesmereUI places its panel a moment later
 end)
 D.PlaceTab()
+
+---------------------------------------------------------------------------
+-- (2.3.0) Layout mode: every part of Psst! as a box you can drag (settings > Layout and look >
+-- Move things around, /psstmsg layout, right-click the magnifying glass). Like EverArrow's layout
+-- mode, in Psst!'s look. Parts: the Messages tab, the chat bubbles (with the magnifying glass),
+-- where chat windows open, and the message pop-up. Drag = move (snaps to the middle and edges of the
+-- screen and to the other boxes; Shift = no snapping), right-click = back beside the chat box, mouse
+-- wheel on the bubbles = their size. The full view stays inside the chat box (it is the chat box).
+-- Spots: g.msgLayout = { tab = {x, y}, windows = {x, y}, toast = {x, y} } - each part's middle,
+-- counted from the middle of the screen in UIParent units (the way The Collective counts) - and the
+-- bubbles in g.msgDockPos (their bottom-left, as dragging a bubble always kept them).
+-- The Collective (TheCollectiveHub, foreverfraddons/TheCollective kit/Arrange.lua): our parts go in
+-- its shared mover list, so its "move everything" shows them, snaps to them, keeps them in its saved
+-- layouts and can tie its own parts to ours. EllesmereUI's Unlock Mode: Ellesmere.lua.
+---------------------------------------------------------------------------
+local L = {}
+own.L = L
+do
+  local K = own.K
+  local function store()
+    local g = G()
+    if type(g.msgLayout) ~= "table" then g.msgLayout = {} end
+    return g.msgLayout
+  end
+  local function valid(p) return type(p) == "table" and type(p[1]) == "number" and type(p[2]) == "number" end
+  local function scaleOf(f)
+    local s = (f:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+    return (s and s > 0) and s or 1
+  end
+  -- a frame's middle from the middle of the screen, and its size, in UIParent units
+  local function spot(f)
+    if not (f and f.GetCenter) then return end
+    local x, y = f:GetCenter()
+    if not x then return end
+    local s = scaleOf(f)
+    local cx, cy = UIParent:GetCenter()
+    return x * s - (cx or 0), y * s - (cy or 0), (f:GetWidth() or 0) * s, (f:GetHeight() or 0) * s
+  end
+  L.Spot = spot
+  local function putAt(f, x, y)
+    local s = scaleOf(f)
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", UIParent, "CENTER", x / s, y / s)
+  end
+  L.PutAt = putAt
+  function L.Get(key)
+    local p = G().msgLayout
+    p = type(p) == "table" and p[key]
+    if valid(p) then return p[1], p[2] end
+  end
+
+  -- where the first chat window opens (an empty frame: Popups.lua puts it there; while it has no
+  -- spot of its own it sits where a window would open beside the chat box / the bubbles)
+  local winSpot = CreateFrame("Frame", "CCMsgr_WindowSpot", UIParent)
+  winSpot:SetSize(324, 446)
+  winSpot:Hide()
+  L.winSpot = winSpot
+
+  local function PU() return own.PU end
+  local function relayout() if PU() then PU().Layout() end end
+  local PIECES = {
+    { key = "tab", label = "Messages tab", tip = "The Messages tab and the envelope (your chats list).",
+      frame = function() return D.bar end, apply = function() D.PlaceTab() end },
+    { key = "heads", label = "Chat bubbles", tip = "Minimised chats and the magnifying glass. Chat windows open beside them unless they have a spot of their own. Mouse wheel: bigger or smaller.",
+      frame = function() return PU() and PU().headsBox end, apply = relayout, wheel = true },
+    { key = "windows", label = "Chat windows", tip = "Where pop-up chat windows open. With more than one they line up away from the middle of the screen.",
+      frame = function() return winSpot end, apply = relayout, on = function() return G().msgView ~= "full" end },
+    { key = "toast", label = "Message pop-up", tip = "The box with a preview of a new message.",
+      frame = function() return S.MsgToastFrame and S:MsgToastFrame(true) end, apply = function() if S.PlaceMsgToast then S:PlaceMsgToast() end end },
+  }
+  L.PIECES = PIECES
+  local byKey = {}
+  for _, p in ipairs(PIECES) do byKey[p.key] = p end
+  L.byKey = byKey
+
+  -- a part's spot: its middle (nil = beside the chat box, where it started)
+  function L.GetPos(p)
+    if p.key == "heads" then
+      local dp = PU() and PU().DockPos()
+      if not dp then return end
+      local f = PU().headsBox
+      local s = scaleOf(f)
+      local cx, cy = UIParent:GetCenter()
+      return dp[1] + (f:GetWidth() or 0) * s / 2 - (cx or 0), dp[2] + (f:GetHeight() or 0) * s / 2 - (cy or 0)
+    end
+    return L.Get(p.key)
+  end
+  function L.SetPos(p, x, y)
+    x, y = math.floor(x + 0.5), math.floor(y + 0.5)
+    if p.key == "heads" then
+      if not PU() then return end
+      local f = PU().headsBox
+      local s = scaleOf(f)
+      local cx, cy = UIParent:GetCenter()
+      PU().SetDockAt(x + (cx or 0) - (f:GetWidth() or 0) * s / 2, y + (cy or 0) - (f:GetHeight() or 0) * s / 2, true)
+      return
+    end
+    store()[p.key] = { x, y }
+  end
+  function L.ClearPos(p)
+    if p.key == "heads" then G().msgDockPos = nil return end
+    store()[p.key] = nil
+  end
+  function L.AnyMoved()
+    for _, p in ipairs(PIECES) do if L.GetPos(p) then return true end end
+    return false
+  end
+
+  -- The Collective's shared table (only when it is installed)
+  local function hub()
+    local h = rawget(_G, "TheCollectiveHub")
+    return (type(h) == "table" and type(h.movers) == "table") and h or nil
+  end
+  function L.Collective() return hub() ~= nil end
+  -- parts of other addons that are tied to one of ours come along when ours moves
+  local function follow(p)
+    local h = hub()
+    if not h then return end
+    local id = "psst:" .. p.key
+    for _, q in pairs(h.movers) do
+      local a = type(q) == "table" and q.addon
+      if a and a ~= L.adapter and type(a.db) == "table" and type(a.db.ties) == "table" then
+        local t = a.db.ties[q.key]
+        if type(t) == "table" and t.to == id and a.Place then pcall(a.Place, a, q.key) end
+      end
+    end
+  end
+  local function moved(p) p.apply(); follow(p); L.Fit() end
+  -- (things moved without a drag: the chat box moved the tab, bubbles came or went)
+  function L.Follow(key) local p = byKey[key]; if p then follow(p) end end
+  -- The Collective's "one step back": tell it a part moved, when it offers a way (hub.Moved)
+  local function told(p) local h = hub(); if h and type(h.Moved) == "function" then pcall(h.Moved, "psst:" .. p.key) end end
+  function L.Move(p, x, y) L.SetPos(p, x, y); moved(p) end
+  function L.Reset(p) L.ClearPos(p); moved(p) end
+  function L.ResetAll() for _, p in ipairs(PIECES) do L.ClearPos(p) end; for _, p in ipairs(PIECES) do moved(p) end end
+
+  -- snapping: the middle and the edges of the screen, and the edges and middles of the other boxes
+  -- (ours and The Collective's)
+  local SNAP = 8
+  local function snapTo(p, x, y)
+    local _, _, w, h = spot(p.frame())
+    w, h = w or 0, h or 0
+    local sw, sh = (UIParent:GetWidth() or 1920) / 2, (UIParent:GetHeight() or 1080) / 2
+    local bx, by, dx, dy, lx, ly = nil, nil, SNAP, SNAP, nil, nil
+    local function tryX(v, line) local d = math.abs(v - x); if d < dx then dx, bx, lx = d, v, line end end
+    local function tryY(v, line) local d = math.abs(v - y); if d < dy then dy, by, ly = d, v, line end end
+    tryX(0, 0); tryY(0, 0)
+    tryX(-sw + w / 2, -sw); tryX(sw - w / 2, sw); tryY(-sh + h / 2, -sh); tryY(sh - h / 2, sh)
+    local function near(f)
+      if not (f and f:IsShown()) then return end
+      local qx, qy, qw, qh = spot(f)
+      if not qx then return end
+      local l, r, b, t = qx - qw / 2, qx + qw / 2, qy - qh / 2, qy + qh / 2
+      if math.abs(qy - y) < 260 then tryX(qx, qx); tryX(l + w / 2, l); tryX(r - w / 2, r); tryX(l - w / 2, l); tryX(r + w / 2, r) end
+      if math.abs(qx - x) < 400 then tryY(qy, qy); tryY(b + h / 2, b); tryY(t - h / 2, t); tryY(b - h / 2, b); tryY(t + h / 2, t) end
+    end
+    for _, q in ipairs(PIECES) do if q ~= p and (not q.on or q.on()) then near(q.frame()) end end
+    local hh = hub()
+    if hh then for id, q in pairs(hh.movers) do if type(q) == "table" and q.addon ~= L.adapter and q.frame then near(q.frame) end end end
+    return bx or x, by or y, bx and lx, by and ly
+  end
+
+  -- ---------------------------------------------------------------- the boxes
+  local boxes, active, guest = {}, false, false
+  local guides
+  local function showGuides(lx, ly)
+    if not guides then
+      guides = CreateFrame("Frame", nil, UIParent)
+      guides:SetAllPoints(UIParent); guides:SetFrameStrata("TOOLTIP")
+      guides.v = guides:CreateTexture(nil, "OVERLAY"); guides.v:SetWidth(1)
+      guides.h = guides:CreateTexture(nil, "OVERLAY"); guides.h:SetHeight(1)
+    end
+    local c = K.C().gold
+    guides.v:SetColorTexture(c[1], c[2], c[3], 0.85); guides.h:SetColorTexture(c[1], c[2], c[3], 0.85)
+    guides.v:SetShown(lx ~= nil); guides.h:SetShown(ly ~= nil)
+    if lx then guides.v:ClearAllPoints(); guides.v:SetPoint("TOP", guides, "TOP", lx, 0); guides.v:SetPoint("BOTTOM", guides, "BOTTOM", lx, 0) end
+    if ly then guides.h:ClearAllPoints(); guides.h:SetPoint("LEFT", guides, "LEFT", 0, ly); guides.h:SetPoint("RIGHT", guides, "RIGHT", 0, ly) end
+  end
+  local picked
+  local function paintBox(b)
+    local C = K.C()
+    local on = picked == b
+    local e = on and C.gold or C.accent
+    b.fill:SetColorTexture(e[1], e[2], e[3], b:IsMouseOver() and 0.24 or 0.14)
+    b.edge:Color(e)
+    b.tag.bg:SetColorTexture(C.head[1], C.head[2], C.head[3], 0.94)
+    b.tag.edge:Color(e)
+    K.Color(b.tag.fs, e); K.Color(b.tag.at, C.muted)
+  end
+  local function fit(b)
+    local p = b.p
+    local x, y, w, h = spot(p.frame())
+    if not x or (p.on and not p.on()) then b:Hide() return end
+    local m = L.movers and L.movers[p.key]
+    if m then m.nowx, m.nowy = x, y end
+    b:ClearAllPoints(); b:SetPoint("CENTER", UIParent, "CENTER", x, y)
+    b:SetSize(math.max(w, 30), math.max(h, 18))
+    b.tag.at:SetText(L.GetPos(p) and "your spot" or "beside the chat box")
+    b.tag:SetWidth(math.max(b.tag.fs:GetStringWidth() or 60, b.tag.at:GetStringWidth() or 60) + 18)
+    -- the name above the box, or under it when there's no room above
+    b.tag:ClearAllPoints()
+    if y + h / 2 + 40 > (UIParent:GetHeight() or 1080) / 2 then b.tag:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -4)
+    else b.tag:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 0, 4) end
+    b:Show()
+  end
+  function L.Fit() if not active then return end for _, b in pairs(boxes) do fit(b) end end
+  local function pick(b)
+    picked = b
+    for _, o in pairs(boxes) do paintBox(o) end
+  end
+  local function box(p)
+    local b = CreateFrame("Button", "CCMsgr_Mover_" .. p.key, UIParent)
+    b.p = p
+    b:SetFrameStrata("FULLSCREEN")
+    b:SetClampedToScreen(true)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:EnableMouseWheel(true)
+    b.fill = K.RFill(b, K.C().accent, 6)
+    b.edge = K.REdge(b, K.C().accent, 6)
+    -- The Collective re-colours the box it picks through edge:Key("good" / "accent")
+    function b.edge:Key(k) self:Color(k == "good" and K.C().gold or K.C().accent) end
+    b.tag = CreateFrame("Frame", nil, b)
+    b.tag:SetHeight(34)
+    b.tag.bg = K.RFill(b.tag, K.C().head, 5)
+    b.tag.edge = K.REdge(b.tag, K.C().accent, 5)
+    b.tag.fs = K.Text(b.tag, 12, K.C().accent); b.tag.fs:SetPoint("TOPLEFT", 9, -4); b.tag.fs:SetText("Psst!: " .. p.label)
+    b.tag.at = K.Text(b.tag, 10, K.C().muted); b.tag.at:SetPoint("TOPLEFT", b.tag.fs, "BOTTOMLEFT", 0, -2)
+    b.Fit = fit
+    b:SetScript("OnMouseDown", function(self, btn)
+      if btn ~= "LeftButton" then return end
+      local h = hub()
+      if h and h.tying then return end
+      local cx, cy = GetCursorPosition()
+      local us = UIParent:GetEffectiveScale()
+      local x, y = spot(p.frame())
+      if not x then return end
+      self.grab, self.moved = { cx / us - x, cy / us - y }, nil
+      self:SetScript("OnUpdate", function(me)
+        local mx, my = GetCursorPosition()
+        local nx, ny = mx / us - me.grab[1], my / us - me.grab[2]
+        if not me.moved and math.abs(nx - x) < 3 and math.abs(ny - y) < 3 then return end
+        me.moved = true
+        local lx, ly
+        if not IsShiftKeyDown() then nx, ny, lx, ly = snapTo(p, nx, ny) end
+        showGuides(lx, ly)
+        L.Move(p, nx, ny)
+      end)
+    end)
+    local function drop(self)
+      if self.grab and self.moved then told(p) end
+      self:SetScript("OnUpdate", nil); self.grab = nil; showGuides()
+    end
+    b:SetScript("OnMouseUp", drop)
+    b:SetScript("OnHide", drop)
+    b:SetScript("OnClick", function(self, btn)
+      local h = hub()
+      local t = h and h.tying
+      if t then
+        -- The Collective: "Tie to..." on one of its parts, then a click on ours = it follows ours
+        h.tying = nil
+        if type(t) == "table" and t.addon and t.addon.Tie then pcall(t.addon.Tie, t.addon, t.key, "psst:" .. p.key) end
+        if t.addon and t.addon.FitBoxes then pcall(t.addon.FitBoxes, t.addon) end
+        return
+      end
+      if self.moved then self.moved = nil; return end
+      if btn == "RightButton" then L.Reset(p); told(p) return end
+      pick(self)
+      -- in The Collective's move mode its side panel (x / y, To the middle, Put back) follows our box too
+      local m = guest and h and L.movers and L.movers[p.key]
+      if m then
+        h.picked = m
+        for _, q in pairs(h.movers) do if type(q) == "table" and q.box and q.box.edge and q.box.edge.Key and q.addon ~= L.adapter then pcall(q.box.edge.Key, q.box.edge, "accent") end end
+        if type(h.onPick) == "function" then pcall(h.onPick, m) end
+      end
+    end)
+    b:SetScript("OnMouseWheel", function(self, d)
+      if not p.wheel then return end
+      G().msgHeadSize = math.max(28, math.min(72, ((PU() and PU().HeadSize()) or 46) + (d > 0 and 4 or -4)))
+      relayout()
+    end)
+    b:SetScript("OnEnter", function(self)
+      paintBox(self)
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:AddLine("Psst!: " .. p.label, 1, 0.82, 0)
+      GameTooltip:AddLine(p.tip, 1, 1, 1, true)
+      GameTooltip:AddLine("Drag: move it (Shift: no snapping). Right-click: back beside the chat box.", 0.65, 0.65, 0.65, true)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function(self) paintBox(self); GameTooltip:Hide() end)
+    K.Skin(b, function(self) paintBox(self) end)
+    boxes[p.key] = b
+    if L.movers and L.movers[p.key] then L.movers[p.key].box = b end
+    return b
+  end
+
+  -- ---------------------------------------------------------------- the grid and the panel
+  local grid, panel
+  local function drawGrid(on)
+    if not grid then
+      grid = CreateFrame("Frame", nil, UIParent)
+      grid:SetAllPoints(UIParent); grid:SetFrameStrata("BACKGROUND")
+      grid.lines = {}
+      local w, h = UIParent:GetWidth() or 1920, UIParent:GetHeight() or 1080
+      local function line(vertical, off, strong)
+        local t = grid:CreateTexture(nil, "BACKGROUND")
+        t.strong = strong
+        if vertical then t:SetSize(1, h); t:SetPoint("TOP", grid, "TOP", off, 0) else t:SetSize(w, 1); t:SetPoint("LEFT", grid, "LEFT", 0, off) end
+        grid.lines[#grid.lines + 1] = t
+      end
+      for off = 0, w / 2, 32 do line(true, off, off == 0); if off > 0 then line(true, -off) end end
+      for off = 0, h / 2, 32 do line(false, off, off == 0); if off > 0 then line(false, -off) end end
+    end
+    local c = K.C().accent
+    for _, t in ipairs(grid.lines) do
+      if t.strong then t:SetColorTexture(c[1], c[2], c[3], 0.5) else t:SetColorTexture(1, 1, 1, 0.07) end
+    end
+    grid:SetShown(on and true or false)
+  end
+  local function buildPanel()
+    local C = K.C()
+    panel = K.Panel(UIParent, "CCMsgr_LayoutPanel", true)
+    panel:SetSize(560, 74)
+    panel:SetPoint("TOP", 0, -80)
+    panel:SetFrameStrata("TOOLTIP")
+    panel:EnableMouse(true); panel:SetMovable(true); panel:SetClampedToScreen(true)
+    panel:RegisterForDrag("LeftButton")
+    panel:SetScript("OnDragStart", panel.StartMoving)
+    panel:SetScript("OnDragStop", function(self) self:StopMovingOrSizing(); if self.SetUserPlaced then pcall(self.SetUserPlaced, self, false) end end)
+    panel.icon = panel:CreateTexture(nil, "ARTWORK"); panel.icon:SetSize(30, 30); panel.icon:SetPoint("LEFT", 14, 0)
+    K.Tex(panel.icon, "Interface\\AddOns\\" .. (own.ADDON or "PsstMessenger") .. "\\icon")
+    panel.title = K.Text(panel, 14, C.accent); panel.title:SetPoint("TOPLEFT", panel.icon, "TOPRIGHT", 10, 2); panel.title:SetText("Move Psst!")
+    panel.hint = K.Text(panel, 11, C.muted); panel.hint:SetPoint("TOPLEFT", panel.title, "BOTTOMLEFT", 0, -4)
+    panel.hint:SetText("Drag a box. Shift: no snapping. Right-click: back beside the chat box.")
+    panel.done = K.Button(panel, "Done", 70, 26, function() L.Leave() end, "primary")
+    panel.done:SetPoint("BOTTOMRIGHT", -12, 10)
+    panel.reset = K.Button(panel, "Put everything back", 150, 26, function()
+      UI:Confirm("Put every part of Psst! back beside your chat box?", function() L.ResetAll() end)
+    end)
+    panel.reset:SetPoint("RIGHT", panel.done, "LEFT", -6, 0)
+    panel.grid = K.Button(panel, "Grid", 60, 26, function(self)
+      G().msgLayoutGrid = not G().msgLayoutGrid
+      self.style = G().msgLayoutGrid and "primary" or "normal"; self:Paint()
+      drawGrid(G().msgLayoutGrid)
+    end)
+    panel.grid:SetPoint("RIGHT", panel.reset, "LEFT", -6, 0)
+    -- The Collective installed: one click moves everything of it, Psst! included
+    panel.all = K.Button(panel, "Move everything (The Collective)", 210, 22, function()
+      local h = hub()
+      if h and type(h.startArrange) == "function" then pcall(h.startArrange) end
+    end)
+    panel.all:SetPoint("TOPRIGHT", -12, -8)
+    K.Skin(panel, function(self, c) K.Color(self.title, c.accent); K.Color(self.hint, c.muted) end)
+    if UISpecialFrames then table.insert(UISpecialFrames, "CCMsgr_LayoutPanel") end
+    panel:Hide()
+    panel:SetScript("OnHide", function() if active and not guest and not L.leaving then L.Leave() end end)
+  end
+
+  -- examples while moving: the message pop-up stays up, the window spot shows its box
+  local examples
+  function L.Examples(on)
+    on = on and true or false
+    if examples == on then return end
+    examples = on
+    winSpot:SetShown(on)
+    local t = S.MsgToastFrame and S:MsgToastFrame(on)
+    if on then
+      if S.MsgToast and S.me then S:MsgToast(S.me, "This is where a new message pops up.", nil, true) end
+      t = S:MsgToastFrame()
+      if t then t.hold = true; t:SetAlpha(1) end
+    elseif t then
+      t.hold = nil
+      if t.preview then t:Hide() end
+    end
+  end
+
+  -- ---------------------------------------------------------------- in and out
+  function L.Active() return active end
+  -- asGuest: The Collective's "move everything" is on - its own bar and grid, our boxes
+  function L.Enter(asGuest)
+    if InCombatLockdown and InCombatLockdown() then
+      if not asGuest then S:Print("Not in combat - try the layout mode again after the fight.") end
+      return
+    end
+    if active then
+      if asGuest and not guest then guest = true; if panel then panel:Hide() end; drawGrid(false) end
+      return
+    end
+    active, guest, L.leaving = true, asGuest and true or false, nil
+    local sw = S.MessengerSettingsWindow and S:MessengerSettingsWindow()
+    L.reopen = (not asGuest) and sw and sw:IsShown() and true or nil
+    if sw then sw:Hide() end
+    if own.F and own.F.Toggle then own.F.Toggle(false) end
+    if PU() and PU().ToggleInbox then PU().ToggleInbox(false) end
+    L.Examples(true)
+    relayout(); D.PlaceTab()
+    for _, p in ipairs(PIECES) do local b = boxes[p.key] or box(p); b.moved = nil end
+    picked = nil
+    L.Fit()
+    if not guest then
+      if not panel then buildPanel() end
+      panel.all:SetShown(hub() ~= nil and type(hub().startArrange) == "function")
+      panel.grid.style = G().msgLayoutGrid and "primary" or "normal"; panel.grid:Paint()
+      panel:Show()
+      drawGrid(G().msgLayoutGrid)
+    end
+    if D.Wake then D.Wake() end
+  end
+  function L.Leave()
+    if not active then return end
+    L.leaving = true
+    active = false
+    for _, b in pairs(boxes) do b:Hide() end
+    showGuides()
+    drawGrid(false)
+    if panel then panel:Hide() end
+    L.Examples(false)
+    for _, p in ipairs(PIECES) do pcall(p.apply) end
+    if L.reopen and not guest and S.ShowMessengerSettings then S:ShowMessengerSettings("layout") end
+    guest, L.reopen, L.leaving = false, nil, nil
+  end
+  -- (the boxes follow the things under them: the chat box can move, bubbles come and go)
+  local tick = CreateFrame("Frame")
+  local acc = 0
+  tick:SetScript("OnUpdate", function(_, e)
+    acc = acc + e
+    if acc < 0.3 then return end
+    acc = 0
+    local h = hub()
+    if h then
+      L.Register()
+      -- The Collective's "move everything" on / off: ours come along
+      local on = type(h.endArrange) == "function"
+      if on and not guest then L.Enter(true) elseif not on and active and guest then L.Leave() end
+    end
+    if active then L.Fit() end
+  end)
+  local ev2 = CreateFrame("Frame")
+  ev2:RegisterEvent("PLAYER_REGEN_DISABLED")
+  ev2:SetScript("OnEvent", function() if active and not guest then L.Leave(); S:Print("A fight started: moving stopped, everything stays where you put it.") end end)
+
+  -- ---------------------------------------------------------------- The Collective
+  -- our parts in its shared mover list, shaped like its own (kit/Arrange.lua): it reads
+  -- addon.db.pos[key] / addon.db.ties[key] and calls addon:Place / :Tie / :FitBoxes, box:Fit and
+  -- box.edge:Key. db.pos reads and writes our real spots, so its undo and its saved layouts carry
+  -- Psst!'s spots too. Our parts are never tied to others (its parts can be tied to ours).
+  function L.Register()
+    local h = hub()
+    if not h or L.adapter then return end
+    local ties = store().ties
+    if type(ties) ~= "table" then ties = {}; store().ties = ties end
+    local pos = setmetatable({}, {
+      __index = function(_, k) local p = byKey[k]; if p then local x, y = L.GetPos(p); if x then return { x, y } end end end,
+      __newindex = function(_, k, v) local p = byKey[k]; if not p then return end; if valid(v) then L.SetPos(p, v[1], v[2]) else L.ClearPos(p) end; moved(p) end,
+    })
+    local a = { cfg = { slug = "psst", name = "Psst!" }, db = { pos = pos, ties = ties } }
+    function a:Place(key) local p = byKey[key]; if p then pcall(p.apply) end end
+    function a:PlaceAll() for _, p in ipairs(PIECES) do pcall(p.apply) end end
+    function a:FitBoxes() L.Fit() end
+    function a:MoveTo(key, x, y) local p = byKey[key]; if p then L.Move(p, x, y) end end
+    function a:ResetPlace(key) local p = byKey[key]; if p then L.Reset(p) end end
+    function a:Tie(key, id)
+      -- (Psst!'s parts don't follow others; tie the other part to Psst!'s instead)
+      if id then S:Print("Psst!'s parts stay where you put them - pick the other part, then Tie to..., then click Psst!'s box.") end
+      return true
+    end
+    function a:PiecePanel() end
+    function a:Live() return true end
+    L.adapter = a
+    L.movers = {}
+    for _, p in ipairs(PIECES) do
+      local f = p.frame()
+      if f then
+        local m = { key = p.key, id = "psst:" .. p.key, frame = f, label = "Psst!: " .. p.label, o = {}, addon = a, box = boxes[p.key] }
+        L.movers[p.key] = m
+        h.movers[m.id] = m
+      end
+    end
+  end
+
+  -- at login: put everything on its spot; EllesmereUI's Unlock Mode (Ellesmere.lua)
+  local ev3 = CreateFrame("Frame")
+  ev3:RegisterEvent("PLAYER_LOGIN")
+  ev3:RegisterEvent("ADDON_LOADED")
+  ev3:SetScript("OnEvent", function(_, e, name)
+    if e == "PLAYER_LOGIN" then
+      C_Timer.After(1.5, function() if S.PlaceMsgToast then S:PlaceMsgToast() end; if hub() then L.Register() end end)
+      C_Timer.After(2, function() if own.EM and own.EM.RegisterUnlock then pcall(own.EM.RegisterUnlock) end end)
+    elseif name == "EllesmereUI" then
+      C_Timer.After(1, function() if own.EM and own.EM.RegisterUnlock then pcall(own.EM.RegisterUnlock) end end)
+    end
+  end)
+end

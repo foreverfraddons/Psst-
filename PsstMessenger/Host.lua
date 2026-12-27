@@ -650,6 +650,7 @@ SlashCmdList.CCMESSENGER = function(input)
     print("  |cffffff00/psstmsg <name>|r - open a chat with someone")
     print("  |cffffff00/psstmsg player <name>|r - someone's profile")
     print("  |cffffff00/psstmsg settings|r - sounds, pop-ups, bubbles")
+    print("  |cffffff00/psstmsg layout|r - move the Messages tab, the bubbles, the chat windows and the pop-up")
     print("  |cffffff00/psstmsg streamer|r - hide what whispers say in pop-ups (for streaming)")
     print("  |cffffff00/psstmsg minimap|r - show / hide the minimap button")
     print("  |cffffff00/psstmsg theme|r horde / classic / fel - window colours")
@@ -657,6 +658,7 @@ SlashCmdList.CCMESSENGER = function(input)
     return
   end
   if cmd == "settings" or cmd == "options" then if S.ShowMessengerSettings then S:ShowMessengerSettings() end return end
+  if cmd == "layout" or cmd == "move" then if own.L then own.L.Enter() end return end   -- (2.3.0)
   if cmd == "player" or cmd == "profile" then run("player", rest) return end
   if cmd == "streamer" then
     local g = S.db.global

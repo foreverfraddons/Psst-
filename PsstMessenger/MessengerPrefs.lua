@@ -4,7 +4,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, the Messenger's own otherwise
 if not S then return end  -- an older Command Center with the Messenger built in is running it (see Host.lua)
-if S.ModuleRev then S:ModuleRev("MessengerPrefs", 13) end
+if S.ModuleRev then S:ModuleRev("MessengerPrefs", 14) end
 local UI = own.UI          -- the Messenger's own UI kit (UI.lua), also inside Command Center
 
 S.MSG_PRESETS = {
@@ -173,199 +173,379 @@ end
 S.MsgBubbleLook = look
 
 ---------------------------------------------------------------------------
--- The settings block (used in the messenger cog window and the Settings tab)
--- Returns the frame; height is ~ 360.
+-- (2.3.0) The settings window in Psst!'s own look: the rounded panel, dark head, tabs, and the rows
+-- and switches of a chat's own settings (Panels.lua P.ChatSettings). Three tabs: Chats, Alerts,
+-- Layout and look. Command Center's Settings page gets the same rows without tabs, one page after
+-- the other (S:BuildMessengerSettings). Same settings as before - only the window changed.
 ---------------------------------------------------------------------------
-local prefsWin
-function S:BuildMessengerSettings(parent, width)
-  -- on Command Center's Settings page: its own widgets, so the page matches the window around it
-  local UI = (own.withCC and parent ~= prefsWin and type(S.UI) == "table" and S.UI.Dropdown and S.UI) or UI
-  local f = CreateFrame("Frame", nil, parent)
-  f:SetSize(width, 380)
-  local cfg = S.MsgCfg
-  local y = 0
-  local function hdr(t) local h = UI:Header(f, t); h:SetPoint("TOPLEFT", 0, y); y = y - 26 end
-  local function lbl(t, x, yy) local l = UI:Text(f, t, "small"); l:SetPoint("TOPLEFT", x or 0, (yy or y) - 4); return l end
+local ROWH = 30
+local function KK() return own.K end
+local function G() return S.db.global end
 
-  local g = S.db.global
-  local function D() return own.D end
-  hdr("Chat windows")
-  lbl("Open chats as")
-  f.view = UI:Dropdown(f, 200, { { text = "Pop-up windows", value = "popup" }, { text = "Full view in the chat box", value = "full" } },
-    g.msgView or "popup", function(v) g.msgView = v; S:Fire("MSGR_STYLE") end)
-  f.view:SetPoint("TOPLEFT", 120, y)
-  y = y - 30
-  lbl("Windows at once")
-  f.maxw = UI:Dropdown(f, 70, { { text = "1", value = 1 }, { text = "2", value = 2 }, { text = "3", value = 3 }, { text = "4", value = 4 }, { text = "5", value = 5 } },
-    tonumber(g.msgMaxWin) or 3, function(v) g.msgMaxWin = v end)
-  f.maxw:SetPoint("TOPLEFT", 120, y)
-  lbl("Animations", 210)
-  f.anim = UI:Dropdown(f, 90, { { text = "Full", value = "full" }, { text = "Reduced", value = "reduced" }, { text = "Off", value = "off" } },
-    g.msgAnim or "full", function(v) g.msgAnim = v end)
-  f.anim:SetPoint("TOPLEFT", 290, y)
-  y = y - 30
-  lbl("Animation speed", 210)
-  f.speed = UI:Dropdown(f, 90, { { text = "Slow", value = 0.7 }, { text = "Normal", value = 1 }, { text = "Fast", value = 1.5 } },
-    tonumber(g.msgAnimSpeed) or 1, function(v) g.msgAnimSpeed = v end)
-  f.speed:SetPoint("TOPLEFT", 290, y)
-  y = y - 34
-  local checks = {}
-  local function chk(label, x, yy, get, set, tip)
-    local c = UI:Check(f, label, get(), function(v) set(v); S:Fire("MSGR_STYLE") end)
-    c:SetPoint("TOPLEFT", x, yy)
-    if tip then UI:Tip(c, label, tip) end
-    c.get = get
-    checks[#checks + 1] = c
-    return c
+-- a window of ours: rounded panel, dark head with the icon, title and close button; dragged by the
+-- head; Escape closes it
+local function kWindow(name, title, w, h)
+  local K = KK()
+  local C = K.C()
+  local f = K.Panel(UIParent, name, true)
+  f:SetSize(w, h); f:SetPoint("CENTER", 0, 40)
+  f:SetFrameStrata("DIALOG"); f:SetToplevel(true)
+  f:EnableMouse(true); f:SetMovable(true); f:SetClampedToScreen(true)
+  f:Hide()
+  local head = CreateFrame("Frame", nil, f)
+  head:SetPoint("TOPLEFT", 1, -1); head:SetPoint("TOPRIGHT", -1, -1); head:SetHeight(34)
+  head.bg = K.RFill(head, C.head, 7, "top")
+  head.line = K.Line(head, C.line); head.line:SetPoint("BOTTOMLEFT"); head.line:SetPoint("BOTTOMRIGHT")
+  head.icon = head:CreateTexture(nil, "ARTWORK"); head.icon:SetSize(18, 18); head.icon:SetPoint("LEFT", 10, 0)
+  K.Tex(head.icon, "Interface\\AddOns\\" .. (own.ADDON or "PsstMessenger") .. "\\icon")
+  head.title = K.Text(head, 14, C.accent); head.title:SetPoint("LEFT", head.icon, "RIGHT", 8, 0); head.title:SetText(title)
+  head.close = K.IconButton(head, "i_close", 24, function() f:Hide() end, "Close"); head.close:SetPoint("RIGHT", -6, 0)
+  head:EnableMouse(true); head:RegisterForDrag("LeftButton")
+  head:SetScript("OnDragStart", function() f:StartMoving() end)
+  head:SetScript("OnDragStop", function() f:StopMovingOrSizing(); if f.SetUserPlaced then pcall(f.SetUserPlaced, f, false) end end)
+  K.Skin(head, function(self, c)
+    self.bg:SetColorTexture(c.head[1], c.head[2], c.head[3], 1)
+    self.line:SetColorTexture(c.line[1], c.line[2], c.line[3], 1)
+    K.Color(self.title, c.accent)
+  end)
+  f.head = head
+  if UISpecialFrames then table.insert(UISpecialFrames, name) end
+  return f
+end
+own.KWindow = kWindow
+
+-- a column of rows: section titles, switches, choices (a menu), buttons and notes
+local function newForm(parent, width)
+  local K = KK()
+  local form = CreateFrame("Frame", nil, parent)
+  form:SetWidth(width)
+  form.rows, form.y = {}, 0
+  local function add(r, h)
+    h = h or ROWH
+    r:SetPoint("TOPLEFT", form, "TOPLEFT", 0, -form.y); r:SetPoint("RIGHT", form, "RIGHT", 0, 0); r:SetHeight(h)
+    form.y = form.y + h
+    form.rows[#form.rows + 1] = r
+    form:SetHeight(form.y)
+    return r
   end
-  chk("Messages tab in the chat box", 0, y, function() return g.msgTab ~= false end, function(v) g.msgTab = v and true or false; if D() then D().Apply() end end,
-    "A Messages tab above your chat box (EllesmereUI's or the game's) opens the full view.")
-  chk("Open a window when someone whispers", 230, y, function() return g.msgAutoWin ~= false end, function(v) g.msgAutoWin = v and true or false end,
-    "Off: a round chat head with the count shows instead. You can change it for one person with the gear in their chat.")
-  y = y - 26
-  chk("Chat heads for minimised chats", 0, y, function() return g.msgHeads ~= false end, function(v) g.msgHeads = v and true or false; if own.PU then own.PU.Layout() end end)
-  chk("Hide whispers from your chat box", 230, y, function() return g.msgWhispersHideChat ~= false end, function(v) g.msgWhispersHideChat = v and true or false end,
-    "They are all in Psst! - Battle.net whispers too.")
-  y = y - 26
-  chk("Send \"Seen\" and \"typing...\"", 0, y, function() return g.msgSendSeen ~= false end, function(v) g.msgSendSeen = v and true or false; g.msgSendTyping = g.msgSendSeen end,
-    "Players who also have Psst! see when you read their message and when you're typing. You see theirs either way. (Not over Battle.net.)")
-  chk("Record player history", 230, y, function() return g.msgHistory ~= false end, function(v) g.msgHistory = v and true or false end,
-    "Trades, quests together, dungeons, raids, portals, summons and enchants with each player (History tab in their profile).")
-  y = y - 26
-  chk("Search bubble (magnifying glass)", 230, y, function() return g.msgFindBubble ~= false end, function(v) g.msgFindBubble = v and true or false; if own.PU then own.PU.Layout() end end,
-    "A round bubble with a magnifying glass, always beside your chats: message someone new or find who offers a service.")
-  chk("/r and /w open the chat here", 0, y, function() return g.msgCatchWhispers ~= false end, function(v) g.msgCatchWhispers = v and true or false end,
-    "Start a whisper in the game's chat box (/r, /w name, Tab through recent names) and that person's chat opens in Psst! instead. Not in combat.")
-  y = y - 26
-  chk("Fade and hide with EllesmereUI's chat", 230, y + 26, function() return g.msgMatchChat ~= false end, function(v) g.msgMatchChat = v and true or false end,
-    "With EllesmereUI's chat: Psst! fades when your chat fades (same delay and strength) and hides when its rules hide it (in combat, out of groups...). It stays while you use it.")
-  chk("Add services I use by themselves", 0, y, function() return g.msgAutoServices ~= false end, function(v) g.msgAutoServices = v and true or false end,
-    "A portal you take, a summon you accept, an enchant put on your item or conjured food you're traded marks that person with the service.")
-  lbl("Chat bubble size", 230, y)
-  f.hsize = UI:Dropdown(f, 90, { { text = "Small", value = 34 }, { text = "Normal", value = 46 }, { text = "Big", value = 58 }, { text = "Huge", value = 70 } },
-    tonumber(g.msgHeadSize) or 46, function(v) g.msgHeadSize = v; if own.PU then own.PU.Layout() end end)
-  f.hsize:SetPoint("TOPLEFT", 340, y + 2)
-  y = y - 30
-  -- (2.2.1) on unless turned off
-  chk("Hide offline Battle.net friends", 0, y, function() return g.msgHideOfflineBN ~= false end,
-    function(v) g.msgHideOfflineBN = v and true or false; S:Fire("PLAYER_INFO") end,
-    "Battle.net friends who are offline don't show in your contacts or the name search. Your chats with them stay.")
-  y = y - 26
-  f.checks = checks
-  -- EllesmereUI installed: the Messenger's windows can take its look (Ellesmere.lua)
-  local EM = own.EM
-  if EM and EM.Present() then
-    f.ellesmere = UI:Check(f, "EllesmereUI look", EM.On(), function(v) EM.Set(v) end)
-    f.ellesmere:SetPoint("TOPLEFT", 0, y)
-    f.emNote = UI:Text(f, "|cffff8866Off in EllesmereUI|r", "small"); f.emNote:SetPoint("TOPLEFT", 26, y - 18)
-    UI:Tip(f.ellesmere, "EllesmereUI look", function()
-      return { "Psst!'s windows in EllesmereUI's colours, font and square corners. Only Psst! changes.",
-        EM.Blocked() and ("|cffff8866" .. EM.BLOCKED_TEXT .. "|r") or nil }
+  local function tipOn(r, label, tip)
+    if not tip then return end
+    r:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(label, 1, 0.82, 0)
+      GameTooltip:AddLine(type(tip) == "function" and tip() or tip, 1, 1, 1, true)
+      GameTooltip:Show()
     end)
-    f.emNote:Hide()
-    y = y - 34
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
+  local function lined(r, label)
+    r.line = K.Line(r, K.C().line); r.line:SetPoint("BOTTOMLEFT"); r.line:SetPoint("BOTTOMRIGHT")
+    r.fs = K.Text(r, 12); r.fs:SetPoint("LEFT", 2, 0); r.fs:SetText(label)
+    K.Skin(r, function(s, c) s.line:SetColorTexture(c.line[1], c.line[2], c.line[3], 1); K.Color(s.fs, s.off and c.dim or c.text) end)
+  end
+  function form:Section(text)
+    local r = CreateFrame("Frame", nil, self)
+    r.fs = K.Text(r, 12, K.C().gold); r.fs:SetPoint("BOTTOMLEFT", 2, 7); r.fs:SetText(text)
+    K.Skin(r, function(s, c) K.Color(s.fs, c.gold) end)
+    return add(r, self.y == 0 and 26 or 40)
+  end
+  function form:Switch(label, tip, get, set)
+    local r = CreateFrame("Button", nil, self)
+    lined(r, label)
+    r.sw = K.Switch(r, get, function(v) set(v); S:Fire("MSGR_STYLE") end)
+    r.sw:SetPoint("RIGHT", -2, 0)
+    r.fs:SetPoint("RIGHT", r.sw, "LEFT", -8, 0)
+    r:SetScript("OnClick", function(self) local fn = self.sw:GetScript("OnClick"); if fn then fn(self.sw, "LeftButton") end end)
+    tipOn(r, label, tip)
+    function r:Refresh() self.sw:Refresh() end
+    return add(r)
+  end
+  -- opts: { { text, value }, ... } or a function giving them
+  function form:Choice(label, tip, opts, get, set, enabled)
+    local r = CreateFrame("Button", nil, self)
+    r.hl = K.RFill(r, { 1, 1, 1, 0 }, 5)
+    lined(r, label)
+    r.chev = r:CreateTexture(nil, "ARTWORK"); r.chev:SetSize(12, 12); r.chev:SetPoint("RIGHT", -4, 0)
+    K.Tex(r.chev, UI.MEDIA .. "UI\\i_down")
+    r.val = K.Text(r, 12, K.C().btn); r.val:SetPoint("RIGHT", r.chev, "LEFT", -6, 0); r.val:SetJustifyH("RIGHT")
+    local function list() return type(opts) == "function" and opts() or opts end
+    local function textOf(v)
+      for _, o in ipairs(list()) do if o.value == v then return o.text end end
+      return tostring(v or "")
+    end
+    local function on() return not enabled or enabled() end
+    r:SetScript("OnClick", function(self)
+      if not on() then return end
+      local cur = get()
+      local items = { { text = label, title = true } }
+      for _, o in ipairs(list()) do
+        items[#items + 1] = { text = o.text, checked = o.value == cur, func = function() set(o.value); S:Fire("MSGR_STYLE"); self:Refresh() end }
+      end
+      UI:Menu(self.val, items)
+    end)
+    tipOn(r, label, tip)
+    local function hover(self) local c = KK().C(); self.hl:SetColorTexture(c.sel[1], c.sel[2], c.sel[3], (self:IsMouseOver() and on()) and 0.6 or 0) end
+    r:HookScript("OnEnter", hover); r:HookScript("OnLeave", hover)
+    function r:Refresh()
+      local c = KK().C()
+      self.off = not on()
+      self.val:SetText(textOf(get()))
+      K.Color(self.val, self.off and c.dim or c.btn); K.Color(self.fs, self.off and c.dim or c.text)
+      self.chev:SetVertexColor(c.btn[1], c.btn[2], c.btn[3], self.off and 0.35 or 1)
+      hover(self)
+    end
+    return add(r)
+  end
+  -- a row with a button at its right; update(row) runs on every refresh (texts, shown or not)
+  function form:Action(label, tip, btnText, w, onClick, update, primary)
+    local r = CreateFrame("Frame", nil, self)
+    r:EnableMouse(true)
+    lined(r, label)
+    r.btn = K.Button(r, btnText, w or 120, 24, function(b) onClick(b) end, primary and "primary" or nil)
+    r.btn:SetPoint("RIGHT", -2, 0)
+    r.fs:SetPoint("RIGHT", r.btn, "LEFT", -8, 0)
+    tipOn(r, label, tip)
+    function r:Refresh() if update then update(self) end end
+    return add(r)
+  end
+  -- muted text that can wrap (fixed height)
+  function form:Note(text, h)
+    local r = CreateFrame("Frame", nil, self)
+    r.fs = K.Text(r, 11, K.C().muted); r.fs:SetPoint("TOPLEFT", 2, -7); r.fs:SetPoint("RIGHT", -2, 0)
+    r.fs:SetWordWrap(true); r.fs:SetJustifyV("TOP")
+    K.Skin(r, function(s, c) K.Color(s.fs, c.muted) end)
+    function r:Refresh() self.fs:SetText(type(text) == "function" and (text() or "") or text) end
+    return add(r, h or 40)
+  end
+  function form:Refresh() for _, r in ipairs(self.rows) do if r.Refresh then r:Refresh() end end end
+  return form
+end
 
-  hdr("Message alerts")
-  lbl("When someone messages me")
-  f.mode = UI:Dropdown(f, 230, { { text = MODE_TEXT.popup, value = "popup" }, { text = MODE_TEXT.badge, value = "badge" }, { text = MODE_TEXT.off, value = "off" } },
-    cfg(S).notify, function(v) cfg(S).notify = v; S:Fire("MSGR_STYLE") end)
-  f.mode:SetPoint("TOPLEFT", 170, y)
-  y = y - 30
-  lbl("Pop-up stays for")
-  f.time = UI:Dropdown(f, 90, { { text = "3 sec", value = 3 }, { text = "5 sec", value = 5 }, { text = "8 sec", value = 8 }, { text = "12 sec", value = 12 } },
-    cfg(S).popupTime or 6, function(v) cfg(S).popupTime = v end)
-  f.time:SetPoint("TOPLEFT", 170, y)
-  local test = UI:Button(f, "Preview pop-up", 120, 22, function()
+-- the three pages. Each is { key, label, form }.
+local function buildPages(parent, width)
+  local cfg = S.MsgCfg
+  local function relayout() if own.PU then own.PU.Layout() end end
+  local function D() return own.D end
+  local pages = {}
+
+  -- Chats --------------------------------------------------------------------
+  local a = newForm(parent, width)
+  a:Section("Opening chats")
+  a:Choice("Open chats as", "Pop-up windows beside your chat box, or the full view inside your chat box.",
+    { { text = "Pop-up windows", value = "popup" }, { text = "Full view in the chat box", value = "full" } },
+    function() return G().msgView or "popup" end, function(v) G().msgView = v end)
+  a:Choice("Windows at once", "How many pop-up chat windows can be open next to each other. More go to chat bubbles.",
+    { { text = "1", value = 1 }, { text = "2", value = 2 }, { text = "3", value = 3 }, { text = "4", value = 4 }, { text = "5", value = 5 } },
+    function() return tonumber(G().msgMaxWin) or 3 end, function(v) G().msgMaxWin = v end)
+  a:Switch("Open a window when someone whispers", "Off: a round chat bubble with the count shows instead. You can change it for one person with the gear in their chat.",
+    function() return G().msgAutoWin ~= false end, function(v) G().msgAutoWin = v and true or false end)
+  a:Section("Whispers")
+  a:Switch("Hide whispers from your chat box", "They are all in Psst! - Battle.net whispers too.",
+    function() return G().msgWhispersHideChat ~= false end, function(v) G().msgWhispersHideChat = v and true or false end)
+  a:Switch("/r and /w open the chat here", "Start a whisper in the game's chat box (/r, /w name, Tab through recent names) and that person's chat opens in Psst! instead. Not in combat.",
+    function() return G().msgCatchWhispers ~= false end, function(v) G().msgCatchWhispers = v and true or false end)
+  a:Switch("Send \"Seen\" and \"typing...\"", "Players who also have Psst! see when you read their message and when you're typing. You see theirs either way. (Not over Battle.net.)",
+    function() return G().msgSendSeen ~= false end, function(v) G().msgSendSeen = v and true or false; G().msgSendTyping = G().msgSendSeen end)
+  -- (2.2.1) on unless turned off
+  a:Switch("Hide offline Battle.net friends", "Battle.net friends who are offline don't show in your contacts or the name search. Your chats with them stay.",
+    function() return G().msgHideOfflineBN ~= false end, function(v) G().msgHideOfflineBN = v and true or false; S:Fire("PLAYER_INFO") end)
+  a:Section("People")
+  a:Switch("Record player history", "Trades, quests together, dungeons, raids, portals, summons and enchants with each player (History tab in their profile).",
+    function() return G().msgHistory ~= false end, function(v) G().msgHistory = v and true or false end)
+  a:Switch("Add services I use by themselves", "A portal you take, a summon you accept, an enchant put on your item or conjured food you're traded marks that person with the service.",
+    function() return G().msgAutoServices ~= false end, function(v) G().msgAutoServices = v and true or false end)
+  -- (2.1.3) archived chats (drag a chat left in your inbox): restore or delete them there
+  a:Action("Archived chats", "Chats you archived (dragged left, or right-click > Archive). Each one is deleted for good 7 days after you archive it; a new message brings it back.",
+    "Open", 90, function() S:ShowArchivedChats() end,
+    function(r)
+      local n = S.ArchivedConversations and #S:ArchivedConversations() or 0
+      r.fs:SetText(n > 0 and ("Archived chats (" .. n .. ")") or "Archived chats")
+    end)
+  a:Note(function() return "Drag a chat to the left in your inbox to archive it. Archived chats are deleted for good after " .. (S.ARCHIVE_DAYS or 7) .. " days." end, 38)
+  pages[#pages + 1] = { key = "chats", label = "Chats", form = a }
+
+  -- Alerts -------------------------------------------------------------------
+  local b = newForm(parent, width)
+  b:Section("Message alerts")
+  b:Choice("When someone messages me", "Count + pop-up box: the number on the Messages tab and the envelope, and a box with a preview. Count only: just the number. Off: nothing.",
+    { { text = MODE_TEXT.popup, value = "popup" }, { text = MODE_TEXT.badge, value = "badge" }, { text = MODE_TEXT.off, value = "off" } },
+    function() return cfg(S).notify end, function(v) cfg(S).notify = v end)
+  b:Choice("Pop-up stays for", "How long the message pop-up box stays. It stays while your mouse is over it.",
+    { { text = "3 seconds", value = 3 }, { text = "5 seconds", value = 5 }, { text = "6 seconds", value = 6 }, { text = "8 seconds", value = 8 }, { text = "12 seconds", value = 12 } },
+    function() return cfg(S).popupTime or 6 end, function(v) cfg(S).popupTime = v end)
+  b:Action("See the pop-up", "Shows the message pop-up box once, so you see what it looks like and where it is.", "Preview", 90, function()
     S:MsgToast(S.me, "This is what a new message looks like. Click me to open the chat!", nil, true)
   end)
-  test:SetPoint("TOPLEFT", 290, y)
-  y = y - 30
-  f.snd = UI:Check(f, "Play a sound", cfg(S).sound, function(v) cfg(S).sound = v; S:Fire("MSGR_STYLE") end)
-  f.snd:SetPoint("TOPLEFT", 0, y)
-  local opts = {}
-  for _, s in ipairs(S.MSG_SOUNDS) do opts[#opts + 1] = { text = s.text, value = s.key } end
-  f.sound = UI:Dropdown(f, 150, opts, cfg(S).soundKey, function(v) cfg(S).soundKey = v; S:PlayMsgSound(v, true) end)
-  f.sound:SetPoint("TOPLEFT", 170, y)
-  local play = UI:Button(f, "Test", 60, 22, function() S:PlayMsgSound(cfg(S).soundKey, true) end)
-  play:SetPoint("TOPLEFT", 330, y)
-  y = y - 32
-  f.people = UI:Text(f, "", "small"); f.people:SetPoint("TOPLEFT", 0, y); f.people:SetWidth(width - 110); f.people:SetWordWrap(true)
-  local reset = UI:Button(f, "Reset all", 80, 22, function()
-    UI:Confirm("Remove every per-person alert setting?", function() wipe(cfg(S).people); S:Fire("MSGR_STYLE") end)
-  end)
-  reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, y + 2)
-  f.reset = reset
-  y = y - 40
-  -- (2.1.3) archived chats (drag a chat left in your inbox): restore or delete them here
-  f.archBtn = UI:Button(f, "Archived chats", 150, 22, function() S:ShowArchivedChats() end,
-    "Chats you archived (dragged left, or right-click > Archive). Each one is deleted for good 7 days after you archive it; a new message brings it back.")
-  f.archBtn:SetPoint("TOPLEFT", 0, y)
-  f.archNote = UI:Text(f, "", "small"); f.archNote:SetPoint("LEFT", f.archBtn, "RIGHT", 10, 0); f.archNote:SetWidth(width - 170); f.archNote:SetWordWrap(true)
-  y = y - 34
-  f:SetHeight(-y)
-
-  function f:Refresh()
-    local c = cfg(S)
-    local g2 = S.db.global
-    self.view:SetValue(g2.msgView or "popup"); self.maxw:SetValue(tonumber(g2.msgMaxWin) or 3)
-    self.anim:SetValue(g2.msgAnim or "full"); self.speed:SetValue(tonumber(g2.msgAnimSpeed) or 1)
-    if self.hsize then self.hsize:SetValue(tonumber(g2.msgHeadSize) or 46) end
-    for _, ck in ipairs(self.checks) do ck:SetChecked(ck.get() and true or false) end
-    if self.ellesmere and own.EM then
-      self.ellesmere:SetChecked(own.EM.On())
-      if self.emNote then self.emNote:SetShown(own.EM.Blocked()) end
-    end
-    self.mode:SetValue(c.notify); self.time:SetValue(c.popupTime or 6)
-    self.snd:SetChecked(c.sound and true or false); self.sound:SetValue(c.soundKey)
-    self.sound:SetEnabled(c.sound and true or false)
+  b:Switch("Play a sound", "A sound when a message comes in. You can change it for one person with the gear in their chat.",
+    function() return cfg(S).sound and true or false end, function(v) cfg(S).sound = v end)
+  do
+    local opts = {}
+    for _, s in ipairs(S.MSG_SOUNDS) do opts[#opts + 1] = { text = s.text, value = s.key } end
+    b:Choice("Sound", nil, opts, function() return cfg(S).soundKey end, function(v) cfg(S).soundKey = v; S:PlayMsgSound(v, true) end,
+      function() return cfg(S).sound and true or false end)
+  end
+  b:Action("Hear it", nil, "Test", 90, function() S:PlayMsgSound(cfg(S).soundKey, true) end)
+  b:Section("For one person")
+  b:Note(function()
     local list = {}
-    for who in pairs(c.people) do
+    for who in pairs(cfg(S).people) do
       local sm = S:MsgPersonSummary(who)
-      list[#list + 1] = (S.DisplayName and S.DisplayName(who) or S.Short(who)) .. ((sm and sm ~= "") and (" |cff888888(" .. sm .. ")|r") or "")
+      list[#list + 1] = (S.DisplayName and S.DisplayName(who) or S.Short(who)) .. ((sm and sm ~= "") and (" (" .. sm .. ")") or "")
     end
     table.sort(list)
-    self.people:SetText("|cffffd100Per person:|r " .. (#list > 0 and table.concat(list, ", ") or
-      "|cff888888none - use the gear at the top of a chat to set them for one person.|r"))
-    self.reset:SetShown(#list > 0)
-    if self.archBtn then
-      local n = S.ArchivedConversations and #S:ArchivedConversations() or 0
-      self.archBtn:SetText(n > 0 and ("Archived chats (" .. n .. ")") or "Archived chats")
-      self.archNote:SetText("|cff888888Drag a chat to the left in your inbox to archive it. Archived chats are deleted for good after " .. (S.ARCHIVE_DAYS or 7) .. " days.|r")
-    end
+    if #list == 0 then return "None - use the gear at the top of a chat to set alerts for one person." end
+    local shown = {}
+    for i = 1, math.min(6, #list) do shown[i] = list[i] end
+    return table.concat(shown, ", ") .. (#list > 6 and (" and " .. (#list - 6) .. " more") or "")
+  end, 52)
+  b:Action("Every per-person setting", "Remove the alert settings you made for single people.", "Reset all", 90, function()
+    UI:Confirm("Remove every per-person alert setting?", function() wipe(cfg(S).people); S:Fire("MSGR_STYLE") end)
+  end, function(r) local n = next(cfg(S).people) ~= nil; r.btn:SetEnabled(n); r.btn:Paint() end)
+  pages[#pages + 1] = { key = "alerts", label = "Alerts", form = b }
+
+  -- Layout and look ------------------------------------------------------------
+  local c = newForm(parent, width)
+  c:Section("Where things sit")
+  c:Action("Move things around", function()
+    return "Every part of Psst! shows as a box you can drag: the Messages tab, the chat bubbles, where chat windows open and the message pop-up."
+      .. ((own.L and own.L.Collective and own.L.Collective()) and " The Collective's \"move everything\" moves them too." or "")
+      .. ((own.EM and own.EM.Present()) and " So does EllesmereUI's Unlock Mode." or "")
+  end, "Layout mode", 120, function() if own.L then own.L.Enter() end end, nil, true)
+  c:Action("Put everything back", "Everything goes back beside your chat box, where it started.", "Put back", 120, function()
+    UI:Confirm("Put every part of Psst! back beside your chat box?", function() if own.L then own.L.ResetAll() end end)
+  end, function(r) local moved = own.L and own.L.AnyMoved and own.L.AnyMoved(); r.btn:SetEnabled(moved and true or false); r.btn:Paint() end)
+  c:Section("On the screen")
+  c:Switch("Messages tab in the chat box", "A Messages tab above your chat box (EllesmereUI's or the game's) opens the full view.",
+    function() return G().msgTab ~= false end, function(v) G().msgTab = v and true or false; if D() then D().Apply() end end)
+  c:Switch("Chat bubbles for minimised chats", "A minimised chat waits as a round bubble with the person's picture.",
+    function() return G().msgHeads ~= false end, function(v) G().msgHeads = v and true or false; relayout() end)
+  c:Switch("Search bubble (magnifying glass)", "A round bubble with a magnifying glass, always beside your chats: message someone new or find who offers a service.",
+    function() return G().msgFindBubble ~= false end, function(v) G().msgFindBubble = v and true or false; relayout() end)
+  c:Choice("Chat bubble size", "Ctrl + mouse wheel on a bubble changes it too.",
+    { { text = "Small", value = 34 }, { text = "Normal", value = 46 }, { text = "Big", value = 58 }, { text = "Huge", value = 70 } },
+    function() return tonumber(G().msgHeadSize) or 46 end, function(v) G().msgHeadSize = v; relayout() end)
+  c:Section("Animations")
+  c:Choice("Animations", "Full: windows slide and pop. Reduced: short fades only. Off: everything appears at once.",
+    { { text = "Full", value = "full" }, { text = "Reduced", value = "reduced" }, { text = "Off", value = "off" } },
+    function() return G().msgAnim or "full" end, function(v) G().msgAnim = v end)
+  c:Choice("Animation speed", nil,
+    { { text = "Slow", value = 0.7 }, { text = "Normal", value = 1 }, { text = "Fast", value = 1.5 } },
+    function() return tonumber(G().msgAnimSpeed) or 1 end, function(v) G().msgAnimSpeed = v end,
+    function() return G().msgAnim ~= "off" end)
+  -- EllesmereUI installed: fade with its chat, and Psst!'s windows in its look (Ellesmere.lua)
+  local EM = own.EM
+  if EM and EM.Present() then
+    c:Section("EllesmereUI")
+    c:Switch("Fade and hide with EllesmereUI's chat", "Psst! fades when your chat fades (same delay and strength) and hides when its rules hide it (in combat, out of groups...). It stays while you use it.",
+      function() return G().msgMatchChat ~= false end, function(v) G().msgMatchChat = v and true or false end)
+    c:Switch("EllesmereUI look", function()
+      return "Psst!'s windows in EllesmereUI's colours, font and square corners. Only Psst! changes." .. (EM.Blocked() and ("\n|cffff8866" .. EM.BLOCKED_TEXT .. "|r") or "")
+    end, function() return EM.On() end, function(v) EM.Set(v) end)
   end
+  pages[#pages + 1] = { key = "layout", label = "Layout and look", form = c }
+  return pages
+end
+
+-- Command Center's Settings page: every row, page after page (no tabs)
+local prefsWin
+function S:BuildMessengerSettings(parent, width)
+  local f = CreateFrame("Frame", nil, parent)
+  f:SetWidth(width)
+  local pages = buildPages(f, width)
+  local y = 0
+  for _, p in ipairs(pages) do
+    p.form:ClearAllPoints(); p.form:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -y)
+    y = y + p.form.y + 12
+  end
+  f:SetHeight(y)
+  f.pages = pages
+  function f:Refresh() for _, p in ipairs(self.pages) do p.form:Refresh() end end
   f:SetScript("OnShow", function(self) self:Refresh() end)
   S:Listen("MSGR_STYLE", function() if f:IsVisible() then f:Refresh() end end)
   f:Refresh()
   return f
 end
 
-function S:ShowMessengerSettings()
+-- Psst!'s own settings window (the gear in a chat > All Psst! settings, /psstmsg settings)
+-- tab: "chats" / "alerts" / "layout" to open on that tab
+function S:ShowMessengerSettings(tab)
+  local K = KK()
   if not prefsWin then
-    prefsWin = UI:Window("CC_MessengerSettings", "Psst! settings", 500, 656)
-    prefsWin.body = S:BuildMessengerSettings(prefsWin, 450)
-    prefsWin.body:SetPoint("TOPLEFT", 26, -40)
+    prefsWin = kWindow("CC_MessengerSettings", "Psst! settings", 540, 600)
+    local w = prefsWin
+    local pages = buildPages(w, 480)
+    w.pages, w.page = pages, {}
+    local list = {}
+    for _, p in ipairs(pages) do list[#list + 1] = { key = p.key, label = p.label } end
+    w.tabs = K.Tabs(w, list, function(key) w:Show_(key) end, 30)
+    w.tabs:SetPoint("TOPLEFT", w.head, "BOTTOMLEFT", 14, -4)
+    w.tline = K.Line(w, K.C().line); w.tline:SetPoint("TOPLEFT", 1, -69); w.tline:SetPoint("TOPRIGHT", -1, -69)
+    K.Skin(w, function(self, c) self.tline:SetColorTexture(c.line[1], c.line[2], c.line[3], 1) end)
+    for _, p in ipairs(pages) do
+      local sc = K.Scroll(w)
+      sc:SetPoint("TOPLEFT", 24, -78); sc:SetPoint("BOTTOMRIGHT", -30, 14)
+      p.form:SetParent(sc.child); p.form:ClearAllPoints(); p.form:SetPoint("TOPLEFT", sc.child, "TOPLEFT", 0, 0)
+      sc.child:SetHeight(p.form.y + 8)
+      -- a thin bar at the right when the page is longer than the window
+      sc.bar = CreateFrame("Frame", nil, w); sc.bar:SetWidth(4)
+      sc.bar.t = K.RFill(sc.bar, K.C().line, 2)
+      function sc:Bar()
+        local h, ch = self:GetHeight() or 1, self.child:GetHeight() or 1
+        if ch <= h + 1 then self.bar:Hide() return end
+        local bh = math.max(24, h * h / ch)
+        local top = (self:GetVerticalScroll() or 0) / (ch - h) * (h - bh)
+        self.bar:ClearAllPoints(); self.bar:SetHeight(bh); self.bar:SetPoint("TOPLEFT", self, "TOPRIGHT", 12, -top)
+        local c = KK().C(); self.bar.t:SetColorTexture(c.line[1] * 2, c.line[2] * 2, c.line[3] * 2, 1)
+        self.bar:Show()
+      end
+      sc:HookScript("OnMouseWheel", function(self) self:Bar() end)
+      sc:HookScript("OnSizeChanged", function(self) self:Bar() end)
+      sc:Hide()
+      w.page[p.key] = sc
+    end
+    function w:Show_(key)
+      if not self.page[key] then key = "chats" end
+      self.cur = key
+      for k, sc in pairs(self.page) do
+        sc:SetShown(k == key)
+        if k == key then sc:SetVerticalScroll(0); sc:Bar() else sc.bar:Hide() end
+      end
+      self.tabs:Select(key)
+    end
+    function w:Refresh() for _, p in ipairs(self.pages) do p.form:Refresh() end end
+    w:SetScript("OnShow", function(self) self:Refresh() end)
+    S:Listen("MSGR_STYLE", function() if w:IsShown() then w:Refresh() end end)
+    w.body = w   -- (older callers refresh prefsWin.body)
+    w:Show_("chats")
   end
+  if tab then prefsWin:Show_(tab) end
   prefsWin:Show(); prefsWin:Raise()
-  prefsWin.body:Refresh()
+  prefsWin:Refresh()
 end
+function S:MessengerSettingsWindow() return prefsWin end
 
 ---------------------------------------------------------------------------
 -- (2.1.3) Archived chats: a list with Restore / Delete now, and how many days each has left
+-- (2.3.0: in Psst!'s look, like the settings window)
 ---------------------------------------------------------------------------
 local archWin
-local ROW_H = 40
+local ROW_H = 44
 function S:ShowArchivedChats()
+  local K = KK()
   if not archWin then
-    archWin = UI:Window("CCMsgr_Archive", "Archived chats", 440, 420)
-    local note = UI:Text(archWin, "Chats you archived. Each one is deleted for good " .. (S.ARCHIVE_DAYS or 7) .. " days after you archived it. A new message from them brings the chat back to your inbox.", "small")
-    note:SetPoint("TOPLEFT", 20, -40); note:SetPoint("RIGHT", -20, 0); note:SetWordWrap(true); note:SetJustifyH("LEFT")
+    archWin = kWindow("CCMsgr_Archive", "Archived chats", 460, 440)
+    local C = K.C()
+    local note = K.Text(archWin, 11, C.muted)
+    note:SetPoint("TOPLEFT", 16, -44); note:SetPoint("RIGHT", -16, 0); note:SetWordWrap(true); note:SetJustifyV("TOP")
+    note:SetText("Chats you archived. Each one is deleted for good " .. (S.ARCHIVE_DAYS or 7) .. " days after you archived it. A new message from them brings the chat back to your inbox.")
     archWin.note = note
-    local sf, child = UI:Scroll(archWin, 410, 300)
-    sf:SetPoint("TOPLEFT", 16, -82)
-    archWin.sf, archWin.child, archWin.rows = sf, child, {}
-    archWin.empty = UI:Text(archWin, "|cff888888Nothing archived. Drag a chat to the left in your inbox to archive it.|r", "normal")
-    archWin.empty:SetPoint("TOP", sf, "TOP", 0, -40); archWin.empty:SetWidth(360); archWin.empty:SetWordWrap(true)
+    local sc = K.Scroll(archWin)
+    sc:SetPoint("TOPLEFT", 12, -84); sc:SetPoint("BOTTOMRIGHT", -12, 12)
+    archWin.sc, archWin.child, archWin.rows = sc, sc.child, {}
+    archWin.empty = K.Text(archWin, 12, C.muted)
+    archWin.empty:SetPoint("TOP", sc, "TOP", 0, -40); archWin.empty:SetWidth(360); archWin.empty:SetWordWrap(true); archWin.empty:SetJustifyH("CENTER")
+    archWin.empty:SetText("Nothing archived. Drag a chat to the left in your inbox to archive it.")
+    K.Skin(archWin, function(self, c) K.Color(self.note, c.muted); K.Color(self.empty, c.muted) end)
     function archWin:Render()
       local list = S:ArchivedConversations()
       for _, r in ipairs(self.rows) do r:Hide() end
@@ -374,35 +554,36 @@ function S:ShowArchivedChats()
         if not r then
           r = CreateFrame("Frame", nil, self.child)
           r:SetHeight(ROW_H)
-          r.line = r:CreateTexture(nil, "BACKGROUND"); r.line:SetHeight(1); r.line:SetPoint("BOTTOMLEFT"); r.line:SetPoint("BOTTOMRIGHT"); r.line:SetColorTexture(1, 1, 1, 0.06)
-          r.av = r:CreateTexture(nil, "ARTWORK"); r.av:SetSize(28, 28); r.av:SetPoint("LEFT", 4, 0)
-          r.name = UI:Text(r, "", "normal"); r.name:SetPoint("TOPLEFT", r.av, "TOPRIGHT", 8, 0); r.name:SetWidth(170); r.name:SetWordWrap(false); r.name:SetJustifyH("LEFT")
-          r.left = UI:Text(r, "", "small"); r.left:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2); r.left:SetWidth(190); r.left:SetWordWrap(false); r.left:SetJustifyH("LEFT")
-          r.del = UI:Button(r, "Delete now", 82, 22, function(b)
+          r.line = K.Line(r, K.C().line); r.line:SetPoint("BOTTOMLEFT"); r.line:SetPoint("BOTTOMRIGHT")
+          r.av = r:CreateTexture(nil, "ARTWORK"); r.av:SetSize(30, 30); r.av:SetPoint("LEFT", 4, 0)
+          r.name = K.Text(r, 12); r.name:SetPoint("TOPLEFT", r.av, "TOPRIGHT", 9, -1); r.name:SetWidth(170)
+          r.left = K.Text(r, 11, K.C().muted); r.left:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -3); r.left:SetWidth(190)
+          r.del = K.Button(r, "Delete now", 90, 24, function(b)
             local who = b:GetParent().who
             UI:Confirm("Delete your chat with " .. (S.DisplayName and S.DisplayName(who) or S.Short(who)) .. " for good?\n|cff888888Every message is wiped (only on this computer).|r", function()
               S:DeleteArchived(who, b:GetParent().key); archWin:Render()
             end, "Delete")
           end)
           r.del:SetPoint("RIGHT", -2, 0)
-          r.res = UI:PrimaryButton(r, "Restore", 72, 22, function(b) S:RestoreConversation(b:GetParent().who, b:GetParent().key); archWin:Render() end)
+          r.res = K.Button(r, "Restore", 80, 24, function(b) S:RestoreConversation(b:GetParent().who, b:GetParent().key); archWin:Render() end, "primary")
           r.res:SetPoint("RIGHT", r.del, "LEFT", -6, 0)
+          K.Skin(r, function(s, c) s.line:SetColorTexture(c.line[1], c.line[2], c.line[3], 1); K.Color(s.left, c.muted) end)
           self.rows[i] = r
         end
         r.who, r.key = e.name, e.key
-        r:ClearAllPoints(); r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H); r:SetPoint("RIGHT", self.child, "RIGHT", 0, 0)
+        r:ClearAllPoints(); r:SetPoint("TOPLEFT", self.child, "TOPLEFT", 0, -(i - 1) * ROW_H); r:SetPoint("RIGHT", self.child, "RIGHT", 0, 0)
         if S.MsgSetAvatar then S.MsgSetAvatar(r.av, e.name) end
         r.name:SetText(S.ColorName and S:ColorName(e.name) or (S.Short(e.name) or "?"))
         local days = e.daysLeft or 0
         local whose = (e.char and S.me and e.char ~= (S.MsgName and S.MsgName(S.me))) and (" - on " .. tostring(e.char)) or ""
-        r.left:SetText("|cff888888" .. (days <= 0 and "deleted soon" or (days == 1 and "deleted in 1 day" or ("deleted in " .. days .. " days"))) .. whose .. "|r")
+        r.left:SetText((days <= 0 and "deleted soon" or (days == 1 and "deleted in 1 day" or ("deleted in " .. days .. " days"))) .. whose)
         r:Show()
       end
       self.child:SetHeight(math.max(10, #list * ROW_H))
       self.empty:SetShown(#list == 0)
     end
     archWin:SetScript("OnShow", function(self) self:Render() end)
-    S:Listen("MSGR_DATA", function() if archWin:IsShown() then archWin:Render() end; if prefsWin and prefsWin:IsShown() then prefsWin.body:Refresh() end end)
+    S:Listen("MSGR_DATA", function() if archWin:IsShown() then archWin:Render() end; if prefsWin and prefsWin:IsShown() then prefsWin:Refresh() end end)
   end
   archWin:Show(); archWin:Raise()
   archWin:Render()
@@ -461,6 +642,8 @@ local function buildToast()
   end)
   -- fade: hold, then fade out; hovering keeps it up
   toast:SetScript("OnUpdate", function(self, el)
+    if self.hold then self:SetAlpha(1) return end   -- (2.3.0) the layout mode's example stays
+    if not self.left then return end
     if self:IsMouseOver() then self.left = math.max(self.left, 1.0); self:SetAlpha(1) return end
     self.left = self.left - el
     if self.fadeIn < 0.25 then self.fadeIn = self.fadeIn + el; self:SetAlpha(math.min(1, self.fadeIn / 0.25)) end
@@ -493,5 +676,19 @@ function S:MsgToast(who, text, key, preview)
   toast:SetAlpha(toast:IsShown() and 1 or 0)
   toast:Show()
   if S.PlaceToasts then S:PlaceToasts() end
+  S:PlaceMsgToast()
 end
 S.MessageToastFrame = function() return toast end
+-- (2.3.0) the pop-up's own spot (layout mode, The Collective, EllesmereUI's Unlock Mode); build = make it if it isn't there
+function S:MsgToastFrame(build)
+  if not toast and build then buildToast() end
+  return toast
+end
+function S:PlaceMsgToast()
+  if not toast then return end
+  local L = own.L
+  local x, y
+  if L and L.Get then x, y = L.Get("toast") end
+  if x then L.PutAt(toast, x, y)
+  elseif not S.PlaceToasts then toast:ClearAllPoints(); toast:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", -24, 160) end
+end
