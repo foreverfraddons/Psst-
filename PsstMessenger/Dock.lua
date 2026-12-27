@@ -10,7 +10,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerDock", 11) end
+if S.ModuleRev then S:ModuleRev("MessengerDock", 12) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local D = {}
 own.D = D
@@ -536,7 +536,7 @@ do
   end
   function L.AnyMoved()
     for _, p in ipairs(PIECES) do if L.GetPos(p) then return true end end
-    return false
+    return type(G().msgWinAt) == "table" and next(G().msgWinAt) ~= nil   -- (2.3.1) windows moved by their title bar
   end
 
   -- The Collective's shared table (only when it is installed)
@@ -565,7 +565,11 @@ do
   local function told(p) local h = hub(); if h and type(h.Moved) == "function" then pcall(h.Moved, "psst:" .. p.key) end end
   function L.Move(p, x, y) L.SetPos(p, x, y); moved(p) end
   function L.Reset(p) L.ClearPos(p); moved(p) end
-  function L.ResetAll() for _, p in ipairs(PIECES) do L.ClearPos(p) end; for _, p in ipairs(PIECES) do moved(p) end end
+  function L.ResetAll()
+    G().msgWinAt = nil   -- (2.3.1) and every chat window back in line
+    for _, p in ipairs(PIECES) do L.ClearPos(p) end
+    for _, p in ipairs(PIECES) do moved(p) end
+  end
 
   -- snapping: the middle and the edges of the screen, and the edges and middles of the other boxes
   -- (ours and The Collective's)

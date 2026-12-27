@@ -6,7 +6,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPopups", 13) end
+if S.ModuleRev then S:ModuleRev("MessengerPopups", 14) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local PU = { wins = {}, order = {}, heads = {} }
 own.PU = PU
@@ -53,7 +53,7 @@ local function build(who)
   nameBtn:SetScript("OnEnter", function() local c = K.C().gold; w.name:SetTextColor(c[1], c[2], c[3]) end)
   nameBtn:SetScript("OnLeave", function() local c = K.C().accent; w.name:SetTextColor(c[1], c[2], c[3]) end)
   head:EnableMouse(true)
-  PU.DragOn(head); PU.DragOn(nameBtn)
+  PU.WinDragOn(w, head); PU.WinDragOn(w, nameBtn)
   nameBtn:SetScript("OnClick", function() if PU.draggedAt and GetTime() - PU.draggedAt < 0.25 then return end; w:Toggle("card") end)
   w.head = head
   K.Skin(head, function(self, c) self.bg:SetColorTexture(c.head[1], c.head[2], c.head[3], 1) end)
@@ -244,6 +244,70 @@ local function dragOn(fr)
   if fr.HookScript then fr:HookScript("OnHide", function() PU.StopDrag() end) end
 end
 PU.DragOn = dragOn
+-- (2.3.1) a chat window can sit anywhere on its own: drag it by its title bar (Shift + drag moves the
+-- whole dock, as before). Kept per person in g.msgWinAt[name] = { x, y } (its middle from the middle
+-- of the screen, UIParent units). Escape still shrinks it into its bubble and it grows back out to
+-- its spot. Right-click the title bar: "Back in line beside the bubbles".
+local function winAt(who)
+  local t = G().msgWinAt
+  local p = type(t) == "table" and who and t[who]
+  if type(p) == "table" and type(p[1]) == "number" and type(p[2]) == "number" then return p end
+end
+PU.WinAt = winAt
+function PU.SetWinAt(who, x, y)
+  if not who then return end
+  if type(G().msgWinAt) ~= "table" then G().msgWinAt = {} end
+  G().msgWinAt[who] = (x and y) and { math.floor(x + 0.5), math.floor(y + 0.5) } or nil
+  PU.Layout()
+end
+function PU.WinDragOn(w, fr)
+  if fr.RegisterForDrag then fr:RegisterForDrag("LeftButton") end
+  fr:SetScript("OnDragStart", function()
+    if IsShiftKeyDown and IsShiftKeyDown() then w.dockDrag = true; PU.StartDrag() return end
+    local f = w.frame
+    A.Cancel(f, "pop")
+    f:SetMovable(true)
+    w.moving = true
+    f:StartMoving()
+  end)
+  local function stop()
+    if w.dockDrag then w.dockDrag = nil; PU.StopDrag() return end
+    PU.EndWinDrag(w)
+  end
+  w.endDrag = stop
+  fr:SetScript("OnDragStop", stop)
+  if fr.HookScript then fr:HookScript("OnHide", stop) end
+  -- right-click the title bar: put it back in line
+  fr:SetScript("OnMouseUp", function(_, btn)
+    if btn ~= "RightButton" then return end
+    UI:Menu(nil, {
+      { text = S.DisplayName and S.DisplayName(w.who) or w.who, title = true },
+      { text = "Back in line beside the bubbles", disabled = not winAt(w.who), func = function() PU.SetWinAt(w.who, nil) end },
+      { text = "Minimise", func = function() PU.Minimize(w.who) end },
+      { text = "Close", func = function() PU.Close(w.who) end },
+    })
+  end)
+end
+-- end a title-bar drag and keep where it was let go (also when the window is minimised or closed
+-- mid-drag, before the shrink moves it: otherwise the bubble's spot would be kept)
+function PU.EndWinDrag(w, noLayout)
+  do
+    if not w.moving then return end
+    w.moving = nil
+    local f = w.frame
+    f:StopMovingOrSizing()
+    if f.SetUserPlaced then pcall(f.SetUserPlaced, f, false) end
+    local L = own.L
+    local x, y
+    if L and L.Spot then x, y = L.Spot(f) end
+    PU.draggedAt = GetTime()
+    if x then
+      if type(G().msgWinAt) ~= "table" then G().msgWinAt = {} end
+      G().msgWinAt[w.who] = { math.floor(x + 0.5), math.floor(y + 0.5) }
+    end
+    if not noLayout then PU.Layout() end
+  end
+end
 local function wheelOn(fr)
   fr:EnableMouseWheel(true)
   fr:SetScript("OnMouseWheel", function(_, d)
@@ -374,7 +438,11 @@ function PU.Layout()
   local x = wx and 0 or 8
   for _, who in ipairs(PU.order) do
     local w = PU.wins[who]
-    if w and w.shown and not w.mini then
+    local own_at = w and w.shown and not w.mini and winAt(who)
+    if own_at then
+      -- (2.3.1) moved by its title bar: its own spot, out of the line
+      if not w.moving and L and L.PutAt then L.PutAt(w.frame, own_at[1], own_at[2]); A.Rebase(w.frame) end
+    elseif w and w.shown and not w.mini and not w.moving then
       local f = w.frame
       local offset = x
       if w.sideOpen and ((w.sideDir == "left") == (not wleft)) then
@@ -609,6 +677,7 @@ function PU.Close(who)
   who = main(who)
   local w = PU.wins[who]
   if not w then return end
+  if w.moving then PU.EndWinDrag(w, true) end
   w.shown, w.mini = false, false
   if w.open then w:Toggle(w.open, false) end
   if w.sideOpen then w:Side(false) end
@@ -621,6 +690,7 @@ function PU.Minimize(who, quiet)
   who = main(who)
   local w = PU.wins[who]
   if not w or not w.shown or w.mini then return end
+  if w.moving then PU.EndWinDrag(w, true) end   -- (2.3.1) keep where it was dragged, not the bubble
   if w.open then w:Toggle(w.open, false) end
   if w.sideOpen then w:Side(false) end
   w.mini = true
