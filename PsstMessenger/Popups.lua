@@ -6,7 +6,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPopups", 15) end
+if S.ModuleRev then S:ModuleRev("MessengerPopups", 16) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local PU = { wins = {}, order = {}, heads = {} }
 own.PU = PU
@@ -264,7 +264,7 @@ end
 PU.WinAt = winAt
 function PU.SetWinAt(who, x, y)
   if not who then return end
-  if PU.wins[who] then PU.wins[who].tempAt = nil end
+  if PU.wins[who] then PU.wins[who].tempAt, PU.wins[who].tempLine = nil, nil end
   if type(G().msgWinAt) ~= "table" then G().msgWinAt = {} end
   G().msgWinAt[who] = (x and y) and { math.floor(x + 0.5), math.floor(y + 0.5) } or nil
   PU.Layout()
@@ -291,7 +291,8 @@ function PU.WinDragOn(w, fr)
     if btn ~= "RightButton" then return end
     UI:Menu(nil, {
       { text = S.DisplayName and S.DisplayName(w.who) or w.who, title = true },
-      { text = "Back in line beside the bubbles", disabled = not winAt(w.who), func = function() PU.SetWinAt(w.who, nil) end },
+      -- (2.3.4) for a window off the line: its saved spot, or one it got for now (beside another / from Tab)
+      { text = "Back in line beside the bubbles", disabled = w.tempLine or not (w.tempAt or winAt(w.who)), func = function() PU.SetWinAt(w.who, nil) end },
       { text = "Minimise", func = function() PU.Minimize(w.who) end },
       { text = "Close", func = function() PU.Close(w.who) end },
     })
@@ -313,7 +314,7 @@ function PU.EndWinDrag(w, noLayout)
     if x then
       if type(G().msgWinAt) ~= "table" then G().msgWinAt = {} end
       G().msgWinAt[w.who] = { math.floor(x + 0.5), math.floor(y + 0.5) }
-      w.tempAt = nil
+      w.tempAt, w.tempLine = nil, nil
     end
     if not noLayout then PU.Layout() end
   end
@@ -448,7 +449,7 @@ function PU.Layout()
   local x = wx and 0 or 8
   for _, who in ipairs(PU.order) do
     local w = PU.wins[who]
-    local own_at = w and w.shown and not w.mini and (winAt(who) or w.tempAt)
+    local own_at = w and w.shown and not w.mini and not w.tempLine and (w.tempAt or winAt(who))
     if own_at then
       -- (2.3.1) moved by its title bar: its own spot, out of the line
       if not w.moving and L and L.PutAt then L.PutAt(w.frame, own_at[1], own_at[2]); A.Rebase(w.frame) end
@@ -673,8 +674,12 @@ function PU.Open(who, opts)
   -- (2.3.3) where it opens: a spot it was handed (Tab swaps a chat in place), else beside the open
   -- chat that sits on its own (moved by its title bar), on the side with room - never on top of it.
   -- In the line beside the bubbles they already sit side by side.
-  if not wasShown and not winAt(who) then
-    if opts.at then w.tempAt = { opts.at[1], opts.at[2] } else w.tempAt = PU.BesideOpen(who) end
+  if not wasShown then
+    -- (2.3.4) a Tab swap keeps the window where it was: on the spot it hands over, or in the line
+    -- (a saved spot of this person's own waits until the next time it opens)
+    w.tempLine = opts.inLine and winAt(who) and true or nil
+    if opts.at then w.tempAt = { opts.at[1], opts.at[2] }
+    elseif not winAt(who) then w.tempAt = PU.BesideOpen(who) end
   end
   w.thread:SetPerson(who)
   w:Paint()
@@ -697,7 +702,7 @@ function PU.Close(who)
   local w = PU.wins[who]
   if not w then return end
   if w.moving then PU.EndWinDrag(w, true) end
-  w.tempAt = nil
+  w.tempAt, w.tempLine = nil, nil
   w.shown, w.mini = false, false
   if w.open then w:Toggle(w.open, false) end
   if w.sideOpen then w:Side(false) end
@@ -711,7 +716,7 @@ function PU.Minimize(who, quiet)
   local w = PU.wins[who]
   if not w or not w.shown or w.mini then return end
   if w.moving then PU.EndWinDrag(w, true) end   -- (2.3.1) keep where it was dragged, not the bubble
-  w.tempAt = nil
+  w.tempAt, w.tempLine = nil, nil
   if w.open then w:Toggle(w.open, false) end
   if w.sideOpen then w:Side(false) end
   w.mini = true
@@ -815,7 +820,7 @@ function PU.BesideOpen(who)
     local o = PU.wins[n]
     if n ~= who and o and o.shown and not o.mini then
       -- a chat with a spot counts at its spot and full size (it may still be growing out of its bubble)
-      local sp = winAt(n) or o.tempAt
+      local sp = (not o.tempLine) and (o.tempAt or winAt(n)) or nil
       local x, y, ww, hh
       if sp then x, y, ww, hh = sp[1], sp[2], W, H else x, y, ww, hh = L.Spot(o.frame) end
       if x and y then
@@ -872,17 +877,19 @@ function PU.Cycle(w, back)
   if not nxt or nxt == w.who then return end
   local was = PU.wins[nxt]
   local wasHead = was and was.shown and was.mini
-  -- the next chat opens where this one is (when this one sits on its own spot)
+  -- the next chat opens where this one is (when this one sits on its own spot). (2.3.4) the spot it
+  -- was given, not where the window is drawn right now: mid grow / pop-in it sits a little off, and
+  -- copying that each Tab made the window creep across the screen
+  -- (2.3.4) in the line beside the bubbles: the next one takes the line too, even if it has a saved
+  -- spot of its own (no jumping across the screen while you tab)
   local at
-  if winAt(w.who) or w.tempAt then
-    local L = own.L
-    local x, y
-    if L and L.Spot then x, y = L.Spot(w.frame) end
-    if x and y then at = { x, y } end
-  end
+  local sp = w.tempAt or winAt(w.who)
+  if w.tempLine then sp = nil end
+  if sp then at = { sp[1], sp[2] } end
+  local inLine = at == nil
   -- leave this one: closed if Tab brought it, else into its bubble
   if w.cycled == true then PU.Close(w.who) else PU.Minimize(w.who, true) end
-  local nw = PU.Open(nxt, { focus = true, at = at })
+  local nw = PU.Open(nxt, { focus = true, at = at, inLine = inLine })
   if nw then nw.cycled = wasHead and "head" or true end
 end
 -- a new message for a minimised chat: its head bounces
