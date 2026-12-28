@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPanels", 9) end
+if S.ModuleRev then S:ModuleRev("MessengerPanels", 10) end
 local UI, K, A = own.UI, own.K, own.A
 local P = {}
 own.P = P
@@ -236,6 +236,7 @@ function P.Thread(parent, opts)
       end)
     end
     b:SetScript("OnMouseUp", function(self, button)
+      if T.onPoke then T.onPoke() end   -- (2.3.3) a click in a pop-up chat makes it the active one
       if not self.msg then return end
       if button == "LeftButton" and self.msg.censored and S.MsgReveal then S.MsgReveal(self.msg) return end
       if button ~= "RightButton" then return end

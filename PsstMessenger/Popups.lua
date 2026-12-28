@@ -6,7 +6,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPopups", 14) end
+if S.ModuleRev then S:ModuleRev("MessengerPopups", 15) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local PU = { wins = {}, order = {}, heads = {} }
 own.PU = PU
@@ -38,6 +38,7 @@ local function build(who)
   head:SetFrameLevel(f:GetFrameLevel() + 20)
   head.bg = K.RFill(head, C.head, 7, "top")
   local hl = K.Line(head, C.line); hl:SetPoint("BOTTOMLEFT"); hl:SetPoint("BOTTOMRIGHT")
+  w.hl = hl
   w.av = K.Avatar(head, 30); w.av:SetPoint("LEFT", 8, 0)
   local close = K.IconButton(head, "i_close", 24, function() PU.Close(w.who) end, "Close")
   close:SetPoint("RIGHT", -6, 0)
@@ -61,9 +62,16 @@ local function build(who)
   local body = K.Clip(f)
   body:SetPoint("TOPLEFT", head, "BOTTOMLEFT"); body:SetPoint("BOTTOMRIGHT", -1, 1)
   w.body = body
-  w.thread = P.Thread(body, { maxW = 220, keepFocus = true, onEscape = function() PU.Minimize(w.who) end,
+  w.thread = P.Thread(body, { maxW = 220, keepFocus = true, onEscape = function() PU.EscapeWin(w) end,
     onTab = function(back) PU.Cycle(w, back) end,
     onUserType = function() w.cycled = nil end })
+  -- (2.3.3) the chat you type in is the active one (outlined); a click on a window makes it active too
+  w.thread.input:HookScript("OnEditFocusGained", function() PU.SetActive(w.who) end)
+  local function poke() PU.SetActive(w.who) end
+  f:HookScript("OnMouseDown", poke)
+  head:HookScript("OnMouseDown", poke); nameBtn:HookScript("OnMouseDown", poke)
+  if w.thread.scroll then w.thread.scroll:HookScript("OnMouseDown", poke) end
+  w.thread.onPoke = poke   -- (a click on a message bubble)
   w.card = P.ProfileCard(body, {
     onFull = function() w:Side(true, "profile") end,
     onHistory = function() w:Side(true, "history") end,
@@ -256,6 +264,7 @@ end
 PU.WinAt = winAt
 function PU.SetWinAt(who, x, y)
   if not who then return end
+  if PU.wins[who] then PU.wins[who].tempAt = nil end
   if type(G().msgWinAt) ~= "table" then G().msgWinAt = {} end
   G().msgWinAt[who] = (x and y) and { math.floor(x + 0.5), math.floor(y + 0.5) } or nil
   PU.Layout()
@@ -304,6 +313,7 @@ function PU.EndWinDrag(w, noLayout)
     if x then
       if type(G().msgWinAt) ~= "table" then G().msgWinAt = {} end
       G().msgWinAt[w.who] = { math.floor(x + 0.5), math.floor(y + 0.5) }
+      w.tempAt = nil
     end
     if not noLayout then PU.Layout() end
   end
@@ -438,7 +448,7 @@ function PU.Layout()
   local x = wx and 0 or 8
   for _, who in ipairs(PU.order) do
     local w = PU.wins[who]
-    local own_at = w and w.shown and not w.mini and winAt(who)
+    local own_at = w and w.shown and not w.mini and (winAt(who) or w.tempAt)
     if own_at then
       -- (2.3.1) moved by its title bar: its own spot, out of the line
       if not w.moving and L and L.PutAt then L.PutAt(w.frame, own_at[1], own_at[2]); A.Rebase(w.frame) end
@@ -475,6 +485,7 @@ function PU.Layout()
       if left then headsBox:SetPoint("BOTTOMRIGHT", a, "BOTTOMLEFT", -x, 0) else headsBox:SetPoint("BOTTOMLEFT", a, "BOTTOMRIGHT", x, 0) end
     else headsBox:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 380 + x, 40) end
   end
+  if PU.PaintActive then PU.PaintActive() end
   if L and L.Fit then L.Fit() end
   -- (the column grew or shrank, or moved with the chat box: parts of The Collective tied to it come along)
   local hh = headsBox:GetHeight()
@@ -659,6 +670,12 @@ function PU.Open(who, opts)
   if wasMini and hd0 and hd0.holder:IsShown() and hd0.btn:IsShown() then hdx, hdy = uiCenter(hd0.holder) end
   w.mini = false
   if PU.heads[who] then PU.heads[who].holder:Hide() end
+  -- (2.3.3) where it opens: a spot it was handed (Tab swaps a chat in place), else beside the open
+  -- chat that sits on its own (moved by its title bar), on the side with room - never on top of it.
+  -- In the line beside the bubbles they already sit side by side.
+  if not wasShown and not winAt(who) then
+    if opts.at then w.tempAt = { opts.at[1], opts.at[2] } else w.tempAt = PU.BesideOpen(who) end
+  end
   w.thread:SetPerson(who)
   w:Paint()
   trim()
@@ -668,6 +685,8 @@ function PU.Open(who, opts)
   end
   w.frame:Raise()
   w.thread:Render(true)
+  local act = PU.active and PU.wins[PU.active]
+  if opts.focus or not (act and act.shown and not act.mini) then PU.SetActive(who) end
   if opts.focus then w.thread:Focus() end
   if S.AutoLookup then S:AutoLookup(who) end
   if PU.inbox and PU.inbox:IsShown() then PU.ToggleInbox(false) end
@@ -678,6 +697,7 @@ function PU.Close(who)
   local w = PU.wins[who]
   if not w then return end
   if w.moving then PU.EndWinDrag(w, true) end
+  w.tempAt = nil
   w.shown, w.mini = false, false
   if w.open then w:Toggle(w.open, false) end
   if w.sideOpen then w:Side(false) end
@@ -691,6 +711,7 @@ function PU.Minimize(who, quiet)
   local w = PU.wins[who]
   if not w or not w.shown or w.mini then return end
   if w.moving then PU.EndWinDrag(w, true) end   -- (2.3.1) keep where it was dragged, not the bubble
+  w.tempAt = nil
   if w.open then w:Toggle(w.open, false) end
   if w.sideOpen then w:Side(false) end
   w.mini = true
@@ -707,8 +728,7 @@ function PU.Minimize(who, quiet)
   end)
 end
 function PU.Restore(who) return PU.Open(who, { focus = true }) end
--- Tab in an empty box: on to the next person who whispered you (newest first). A chat that
--- Tab itself opened closes again when you tab past it, so cycling leaves no trail of windows.
+-- the people who whispered you, newest first (Tab goes through them - PU.Cycle below)
 local function recent()
   local out, seen = {}, {}
   local me = S.MsgName and S.MsgName(S.me)
@@ -730,7 +750,118 @@ local function recent()
   return names
 end
 PU.Recent = recent
+-- (2.3.3) the open chats, left to right as they sit on the screen
+local function openList()
+  local L = own.L
+  local list = {}
+  for _, who in ipairs(PU.order) do
+    local w = PU.wins[who]
+    if w and w.shown and not w.mini then
+      local x = L and L.Spot and L.Spot(w.frame) or 0
+      list[#list + 1] = { who = who, x = x or 0 }
+    end
+  end
+  table.sort(list, function(a, b) if a.x ~= b.x then return a.x < b.x end return a.who < b.who end)
+  local out = {}
+  for i, e in ipairs(list) do out[i] = e.who end
+  return out
+end
+PU.OpenList = openList
+-- type into that chat (it comes to the front)
+function PU.FocusWin(who)
+  local w = PU.wins[who]
+  if not (w and w.shown and not w.mini) then return end
+  w.frame:Raise()
+  PU.SetActive(who)
+  w.thread:Focus()
+end
+-- (2.3.3) which chat is active: an outline in the accent colour round it and a brighter line under
+-- its title bar; the others keep their plain edge
+function PU.SetActive(who)
+  PU.active = who
+  PU.PaintActive()
+end
+function PU.PaintActive()
+  local C = K.C()
+  for who, w in pairs(PU.wins) do
+    local on = who == PU.active and w.shown and not w.mini
+    if w.frame.edge then w.frame.edge:Color(on and C.accent or C.edge) end
+    if w.hl then
+      local c = on and C.accent or C.line
+      w.hl:SetColorTexture(c[1], c[2], c[3], 1)
+      w.hl:SetHeight(on and 2 or 1)
+    end
+  end
+end
+-- Escape in a chat: it goes into its bubble and the next open chat takes over, so Esc, Esc, Esc
+-- puts away one chat after the other
+function PU.EscapeWin(w)
+  local open = openList()
+  local idx
+  for i, n in ipairs(open) do if n == w.who then idx = i break end end
+  PU.Minimize(w.who)
+  if idx and #open > 1 then
+    local nxt = open[idx + 1] or open[idx - 1]
+    if nxt then PU.FocusWin(nxt) end
+  end
+end
+-- a free spot beside an open chat that sits on its own: right or left of it (the side with room
+-- first), further out when that is taken; nil = the line beside the bubbles is fine
+function PU.BesideOpen(who)
+  local L = own.L
+  if not (L and L.Spot) then return end
+  local anchor, rects = nil, {}
+  for _, n in ipairs(PU.order) do
+    local o = PU.wins[n]
+    if n ~= who and o and o.shown and not o.mini then
+      -- a chat with a spot counts at its spot and full size (it may still be growing out of its bubble)
+      local sp = winAt(n) or o.tempAt
+      local x, y, ww, hh
+      if sp then x, y, ww, hh = sp[1], sp[2], W, H else x, y, ww, hh = L.Spot(o.frame) end
+      if x and y then
+        rects[#rects + 1] = { x, y, ww or W, hh or H }
+        if not anchor and sp then anchor = { x, y } end
+      end
+      -- its open profile / history panel takes room too
+      if o.sideOpen and o.sideClip then
+        local sx, sy, sww, shh = L.Spot(o.sideClip)
+        if sx and sy then rects[#rects + 1] = { sx, sy, sww or 0, shh or 0 } end
+      end
+    end
+  end
+  if not anchor then return end
+  local sw = (UIParent:GetWidth() or 1920) / 2
+  local step = W + 8
+  local function fits(x, y)
+    if x - W / 2 < -sw or x + W / 2 > sw then return false end
+    for _, r in ipairs(rects) do
+      if math.abs(r[1] - x) < (r[3] + W) / 2 - 1 and math.abs(r[2] - y) < (r[4] + H) / 2 - 1 then return false end
+    end
+    return true
+  end
+  -- the side away from the nearer screen edge first
+  local first = anchor[1] > 0 and -1 or 1
+  for k = 1, 4 do
+    for _, d in ipairs({ first, -first }) do
+      local x = anchor[1] + d * k * step
+      if fits(x, anchor[2]) then return { math.floor(x + 0.5), math.floor(anchor[2] + 0.5) } end
+    end
+  end
+end
+-- Tab in an empty box (Shift + Tab: back):
+--  * more than one chat open: on to the next open chat, left to right, and round again
+--  * one chat open: that chat is swapped for the next person who whispered you, in the same place;
+--    the one you leave goes back to how it was (its bubble, or closed if Tab brought it), so only
+--    one window is ever up and Escape puts it away
 function PU.Cycle(w, back)
+  local open = openList()
+  if #open > 1 then
+    local idx = 1
+    for i, n in ipairs(open) do if n == w.who then idx = i break end end
+    local nxt = open[((idx - 1 + (back and -1 or 1)) % #open) + 1]
+    if nxt and nxt ~= w.who then PU.FocusWin(nxt) end
+    return
+  end
   local list = recent()
   if #list == 0 then return end
   local idx = 0
@@ -740,12 +871,19 @@ function PU.Cycle(w, back)
   else nxt = list[((idx - 1 + (back and -1 or 1)) % #list) + 1] end
   if not nxt or nxt == w.who then return end
   local was = PU.wins[nxt]
-  local wasOpen = was and was.shown and not was.mini
   local wasHead = was and was.shown and was.mini
-  -- leaving a chat Tab opened: back to how it was (closed, or a head if it was one)
-  if w.cycled == "head" then PU.Minimize(w.who) elseif w.cycled then PU.Close(w.who) end
-  local nw = PU.Open(nxt, { focus = true })
-  if nw and not wasOpen then nw.cycled = wasHead and "head" or true end
+  -- the next chat opens where this one is (when this one sits on its own spot)
+  local at
+  if winAt(w.who) or w.tempAt then
+    local L = own.L
+    local x, y
+    if L and L.Spot then x, y = L.Spot(w.frame) end
+    if x and y then at = { x, y } end
+  end
+  -- leave this one: closed if Tab brought it, else into its bubble
+  if w.cycled == true then PU.Close(w.who) else PU.Minimize(w.who, true) end
+  local nw = PU.Open(nxt, { focus = true, at = at })
+  if nw then nw.cycled = wasHead and "head" or true end
 end
 -- a new message for a minimised chat: its head bounces
 function PU.Pulse(who)
@@ -918,6 +1056,7 @@ local function refresh()
       if w.shown and not w.mini and w.frame:IsShown() then w:Refresh(false) end
       paintHead(who)
     end
+    PU.PaintActive()
     if PU.inbox and PU.inbox:IsShown() then PU.RenderInbox() end
   end)
 end
