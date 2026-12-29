@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, the Messenger's own otherwise
 if not S then return end  -- an older Command Center with the Messenger built in is running it (see Host.lua)
-if S.ModuleRev then S:ModuleRev("MessengerPlayers", 11) end
+if S.ModuleRev then S:ModuleRev("MessengerPlayers", 12) end
 local UI = own.UI          -- the Messenger's own UI kit (UI.lua), also inside Command Center
 
 local function G() return S.db.global end
@@ -279,6 +279,45 @@ function S.LearnFromGUID(name, guid)
   remember(name, { class = lClass, classFile = eClass, race = (type(lRace) == "string" and lRace ~= "") and lRace or nil })
   S:Fire("PLAYER_INFO")
 end
+
+-- (2.3.6) the game's ignore list: is this person on it, and put them on / take them off
+-- (asks first before ignoring). Battle.net friends: the list is for characters only, so it says
+-- where to block them instead.
+function S.IsIgnoredName(name)
+  if not name or isBN(name) then return false end
+  local full = S.MsgSendTarget and S.MsgSendTarget(name) or name
+  local ok, r = pcall(function()
+    local CF = C_FriendList
+    if CF and CF.IsIgnored then return CF.IsIgnored(full) or CF.IsIgnored(short(name)) end
+    if IsIgnored then return IsIgnored(short(name)) or IsIgnored(full) end
+    return false
+  end)
+  return ok and r and true or false
+end
+function S:ToggleIgnore(name)
+  if not name then return end
+  if isBN(name) then
+    UI:Alert("The game's ignore list is for characters. To block a Battle.net friend, remove or block them in your Battle.net friends list (Social window).")
+    return
+  end
+  local full = S.MsgSendTarget and S.MsgSendTarget(name) or name
+  local shown = S.DisplayName and S.DisplayName(name) or short(name)
+  if S.IsIgnoredName(name) then
+    pcall(function()
+      if C_FriendList and C_FriendList.DelIgnore then C_FriendList.DelIgnore(full) elseif DelIgnore then DelIgnore(full) end
+    end)
+    S:Print("No longer ignoring |cffffd100" .. shown .. "|r.")
+    C_Timer.After(0.5, function() S:Fire("PLAYER_INFO") end)
+    return
+  end
+  UI:Confirm("Ignore " .. shown .. "?\n|cff888888The game hides their whispers, chat and invites. Your chat with them stays in Psst!.|r", function()
+    pcall(function()
+      if C_FriendList and C_FriendList.AddIgnore then C_FriendList.AddIgnore(full) elseif AddIgnore then AddIgnore(full) end
+    end)
+    C_Timer.After(0.5, function() S:Fire("PLAYER_INFO") end)
+  end, "Ignore")
+end
+S:On("IGNORELIST_UPDATE", function() S:Fire("PLAYER_INFO") end)
 
 function S:IsFriend(name) return fromFriends(name) ~= nil end
 function S:AddFriend(name)

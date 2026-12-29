@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPanels", 11) end
+if S.ModuleRev then S:ModuleRev("MessengerPanels", 12) end
 local UI, K, A = own.UI, own.K, own.A
 local P = {}
 own.P = P
@@ -603,13 +603,24 @@ function P.FullProfile(parent, compact)
   f.ctBtn = btn("Add contact", function() if f.who and S.ToggleContact then S.ToggleContact(f.who); f:SetPerson(f.who) end end)
   btn("Services", function() if f.who and S.ShowServices then S:ShowServices(f.who) end end).tip = "What they offer (portals, summons and enchants you get are added by themselves)"
   btn("Copy name", function() if f.who then UI:CopyBox("Copy name", S.Short and S.Short(f.who) or f.who) end end)
+  -- (2.3.6) the game's ignore list (asks first)
+  f.ignBtn = btn("Unignore", function() if f.who and S.ToggleIgnore then S:ToggleIgnore(f.who) end end)
+  S:Listen("PLAYER_INFO", function() if f.who and f:IsVisible() and f.ignBtn then
+    local ig = S.IsIgnoredName and S.IsIgnoredName(f.who); f.ignBtn:SetText(ig and "Unignore" or "Ignore") end end)
   btn("More", function() if f.who and S.ShowPlayer then S:ShowPlayer(f.who) end end).tip = "The old profile window: alts, services, armory link and more"
-  local bx, by = 14, 14
-  for _, b in ipairs(f.btns) do
-    b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", bx, by)
-    bx = bx + b:GetWidth() + 6
-    if bx > (compact and 380 or 560) then bx, by = 14, by + 30 end
+  -- (2.3.6) the buttons wrap onto a second row whenever they don't fit the profile's width
+  local function placeBtns(width)
+    local limit = (width and width > 100) and (width - 14) or (compact and 394 or 574)
+    local bx, by = 14, 14
+    for _, b in ipairs(f.btns) do
+      local bw = b:GetWidth() or 60
+      if bx > 14 and bx + bw > limit then bx, by = 14, by + 30 end
+      b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", bx, by)
+      bx = bx + bw + 6
+    end
   end
+  placeBtns(f:GetWidth())
+  f:HookScript("OnSizeChanged", function(self, w) placeBtns(w) end)
   function f:SetPerson(who)
     self.who = who
     if not who then return end
@@ -638,6 +649,11 @@ function P.FullProfile(parent, compact)
     local n = S.NoteOf and S.NoteOf(who)
     self.note.fs:SetText(n and n ~= "" and n or "|cff8a8a8aClick to add a note only you see|r")
     if self.ctBtn then self.ctBtn:SetText((S.IsContact and S.IsContact(who)) and "Remove contact" or "Add contact") end
+    if self.ignBtn then
+      local ig = S.IsIgnoredName and S.IsIgnoredName(who)
+      self.ignBtn:SetText(ig and "Unignore" or "Ignore")
+      self.ignBtn.tip = ig and "Take them off the game's ignore list" or "Put them on the game's ignore list: their whispers, chat and invites are hidden"
+    end
   end
   return f
 end
