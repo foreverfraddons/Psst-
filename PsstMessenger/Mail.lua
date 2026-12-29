@@ -3,7 +3,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, the Messenger's own otherwise
 if not S then return end  -- an older Command Center with the Messenger built in is running it (see Host.lua)
-if S.ModuleRev then S:ModuleRev("Messenger", 15) end
+if S.ModuleRev then S:ModuleRev("Messenger", 16) end
 local UI = own.UI          -- the Messenger's own UI kit (UI.lua), also inside Command Center
 
 -- One spelling per person. WoW Forever names have two parts ("Saphira Oakhallow") and the
@@ -1292,6 +1292,7 @@ S:On("CHAT_MSG_WHISPER", function(_, text, sender, ...)
   if not S.db or not sender then return end
   if issecretvalue and (issecretvalue(text) or issecretvalue(sender)) then return end
   incoming(text, sender, (select(9, ...)), false)
+  if S.LearnFromGUID then S.LearnFromGUID(MsgName(sender), (select(10, ...))) end   -- (2.3.5) class + race
 end)
 -- (2.2.0) Battle.net whispers: the friend's account id is the 13th value; their BattleTag keys the chat
 local function bnTagFrom(...)

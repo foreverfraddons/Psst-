@@ -6,7 +6,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPopups", 16) end
+if S.ModuleRev then S:ModuleRev("MessengerPopups", 17) end
 local UI, K, A, P = own.UI, own.K, own.A, own.P
 local PU = { wins = {}, order = {}, heads = {} }
 own.PU = PU
@@ -291,6 +291,10 @@ function PU.WinDragOn(w, fr)
     if btn ~= "RightButton" then return end
     UI:Menu(nil, {
       { text = S.DisplayName and S.DisplayName(w.who) or w.who, title = true },
+      -- (2.3.5) invite them (a Battle.net friend: their WoW character); not when they're offline
+      { text = "Invite to group", disabled = S.PersonOnline and S.PersonOnline(w.who) == false, func = function()
+        if S.PartyInvite then S:PartyInvite(w.who) elseif InviteUnit then InviteUnit(w.who) end
+      end },
       -- (2.3.4) for a window off the line: its saved spot, or one it got for now (beside another / from Tab)
       { text = "Back in line beside the bubbles", disabled = w.tempLine or not (w.tempAt or winAt(w.who)), func = function() PU.SetWinAt(w.who, nil) end },
       { text = "Minimise", func = function() PU.Minimize(w.who) end },

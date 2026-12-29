@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, the Messenger's own otherwise
 if not S then return end  -- an older Command Center with the Messenger built in is running it (see Host.lua)
-if S.ModuleRev then S:ModuleRev("MessengerPlayers", 10) end
+if S.ModuleRev then S:ModuleRev("MessengerPlayers", 11) end
 local UI = own.UI          -- the Messenger's own UI kit (UI.lua), also inside Command Center
 
 local function G() return S.db.global end
@@ -265,6 +265,21 @@ function S.PlayerInfo(name)
   return info
 end
 
+-- (2.3.5) a whisper carries the sender's character id: class and race from it at once (level still
+-- needs a /who, a unit, the guild or the friends list). Fires PLAYER_INFO when it learnt something new.
+function S.LearnFromGUID(name, guid)
+  if not name or isBN(name) or type(guid) ~= "string" or guid == "" then return end
+  if issecretvalue and issecretvalue(guid) then return end
+  if not GetPlayerInfoByGUID then return end
+  local ok, lClass, eClass, lRace = pcall(GetPlayerInfoByGUID, guid)
+  if not ok or type(lClass) ~= "string" or lClass == "" then return end
+  if issecretvalue and (issecretvalue(lClass) or issecretvalue(eClass) or issecretvalue(lRace)) then return end
+  local mem = memory()[short(name)]
+  if mem and mem.class == lClass and mem.classFile == eClass and (not lRace or mem.race == lRace) then return end
+  remember(name, { class = lClass, classFile = eClass, race = (type(lRace) == "string" and lRace ~= "") and lRace or nil })
+  S:Fire("PLAYER_INFO")
+end
+
 function S:IsFriend(name) return fromFriends(name) ~= nil end
 function S:AddFriend(name)
   if not name then return end
@@ -457,6 +472,7 @@ local function needsLookup(name)
   if t and now() - t < 30 then return false end
   return true
 end
+S.NeedsLookup = needsLookup
 -- a conversation started / you opened one: queue a lookup (never sends by itself)
 function S:AutoLookup(name)
   if not S.db or G().msgAutoLookup == false or not needsLookup(name) then return end

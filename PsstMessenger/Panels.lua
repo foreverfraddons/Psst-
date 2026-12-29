@@ -7,7 +7,7 @@
 local _, own = ...
 local S = own.S
 if not S then return end
-if S.ModuleRev then S:ModuleRev("MessengerPanels", 10) end
+if S.ModuleRev then S:ModuleRev("MessengerPanels", 11) end
 local UI, K, A = own.UI, own.K, own.A
 local P = {}
 own.P = P
@@ -433,11 +433,25 @@ function P.ProfileCard(parent, opts)
   K.Skin(f, function(self, c) self.bg:SetColorTexture(c.panel[1], c.panel[2], c.panel[3], 1) end)
   f.av = K.Avatar(f, 58); f.av:SetPoint("TOP", 0, -14)
   -- contacts and services, in the top corners
-  f.ct = K.Button(f, "+ Contact", 92, 22, function() if f.who and S.ToggleContact then S.ToggleContact(f.who); f:Refresh() end end)
+  f.ct = K.Button(f, "+ Contact", 80, 22, function() if f.who and S.ToggleContact then S.ToggleContact(f.who); f:Refresh() end end)
   f.sv = K.Button(f, "Services", 72, 22, function() if f.who and S.ShowServices then S:ShowServices(f.who) end end)
+  -- (2.3.5) invite to your group (a Battle.net friend: their WoW character)
+  f.inv = K.Button(f, "Invite", 60, 22, function() if f.who then if S.PartyInvite then S:PartyInvite(f.who) elseif InviteUnit then InviteUnit(f.who) end end end)
+  f.inv.tip = "Invite to your group"
   f.sv.tip = "What they offer: professions, portals, summons... (portals, summons and enchants you get from someone are added by themselves)"
   f.name = K.Text(f, 14, C.gold); f.name:SetPoint("TOP", f.av, "BOTTOM", 0, -6); f.name:SetJustifyH("CENTER")
-  f.l1 = K.Text(f, 11, C.muted); f.l1:SetPoint("TOP", f.name, "BOTTOM", 0, -3); f.l1:SetJustifyH("CENTER")
+  -- (2.3.5) level, race and class on their own line, in the class colour; not known yet = click to look up
+  f.l1 = K.Text(f, 12, C.text); f.l1:SetPoint("TOP", f.name, "BOTTOM", 0, -3); f.l1:SetJustifyH("CENTER")
+  f.lvl = CreateFrame("Button", nil, f)
+  f.lvl:SetPoint("TOPLEFT", f.l1, "TOPLEFT", -6, 3); f.lvl:SetPoint("BOTTOMRIGHT", f.l1, "BOTTOMRIGHT", 6, -3)
+  f.lvl:SetScript("OnClick", function()
+    if f.who and f.lookup and S.WhoLookup then S:WhoLookup(f.who) end   -- (a click: the game allows a /who now)
+  end)
+  f.lvl:SetScript("OnEnter", function(self)
+    if not f.lookup then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine("Look them up"); GameTooltip:AddLine("Asks the game who they are (/who) to learn their level.", 1, 1, 1, true); GameTooltip:Show()
+  end)
+  f.lvl:SetScript("OnLeave", function() GameTooltip:Hide() end)
   f.l2 = K.Text(f, 11, C.muted); f.l2:SetPoint("TOP", f.l1, "BOTTOM", 0, -2); f.l2:SetJustifyH("CENTER")
   f.chips = CreateFrame("Frame", nil, f); f.chips:SetHeight(18); f.chips:SetPoint("TOP", f.l2, "BOTTOM", 0, -6)
   f.chipList = {}
@@ -445,8 +459,10 @@ function P.ProfileCard(parent, opts)
   f.btnHist = K.Button(f, "History", 72, 24, function() if opts.onHistory then opts.onHistory() end end, "primary")
   f.btnFull:SetPoint("TOPRIGHT", f.chips, "BOTTOM", -3, -8)
   f.btnHist:SetPoint("TOPLEFT", f.chips, "BOTTOM", 3, -8)
-  f.ct:SetPoint("TOPRIGHT", f.btnFull, "BOTTOMRIGHT", 0, -4)
-  f.sv:SetPoint("TOPLEFT", f.btnHist, "BOTTOMLEFT", 0, -4)
+  -- second row: + Contact | Invite | Services, centred under the two above
+  f.inv:SetPoint("TOP", f.chips, "BOTTOM", 0, -36)
+  f.ct:SetPoint("RIGHT", f.inv, "LEFT", -4, 0)
+  f.sv:SetPoint("LEFT", f.inv, "RIGHT", 4, 0)
   local rows = {}
   rows[1] = rowButton(f, "i_roster", "Nickname", function() if f.who and S.AskNickname then S:AskNickname(f.who) end end)
   rows[2] = rowButton(f, nil, "Search in chat", function() if opts.onSearch then opts.onSearch() end end)
@@ -480,12 +496,39 @@ function P.ProfileCard(parent, opts)
     self.ct.tip = isC and "In your contacts - click to remove" or "Add to your contacts"
     self.ct.textColor = isC and C2.accent or nil; self.ct:Paint()
     local pi = S.PlayerInfo and S.PlayerInfo(who) or {}
-    local a = {}
-    if pi.level and pi.level ~= 0 then a[#a + 1] = pi.level .. (pi.class and (" " .. pi.class) or "") end
-    if pi.guild then a[#a + 1] = pi.guild end
-    self.l1:SetText(table.concat(a, " - "))
+    -- "Level 60 Troll Shaman" in the class colour; "Level ? Shaman - click to look up" while the level isn't known
+    local lv = tonumber(pi.level)
+    if lv and lv <= 0 then lv = nil end
+    local what = ((pi.race and pi.race ~= "") and (pi.race .. " ") or "") .. (pi.class or "")
+    what = what:gsub("%s+$", "")
+    local bn = S.IsBN and S.IsBN(who)
+    self.lookup = (not lv) and not bn and S.NeedsLookup and S.NeedsLookup(who) and true or false
+    local line
+    if lv then line = "Level " .. lv .. (what ~= "" and (" " .. what) or "")
+    elseif what ~= "" then line = "Level ?  " .. what
+    elseif not bn then line = "Level and class not known" end
+    if line and self.lookup then line = line .. "  |cff8a8a8a- click to look up|r" end
+    self.l1:SetText(line or "")
+    local cc = pi.classFile and ((CUSTOM_CLASS_COLORS and CUSTOM_CLASS_COLORS[pi.classFile]) or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[pi.classFile]))
+    if cc then self.l1:SetTextColor(cc.r, cc.g, cc.b, 1) else K.Color(self.l1, line and (lv or what ~= "") and C2.text or C2.muted) end
+    self.lvl:EnableMouse(self.lookup)
+    if S.AutoLookup and not lv then S:AutoLookup(who) end   -- (goes out on your next click in Psst!)
+    -- guild and where they are on the next line
     local on = S.PersonOnline and S.PersonOnline(who)
-    self.l2:SetText((on and pi.area) and pi.area or (on == false and "Offline" or ""))
+    local b2 = {}
+    if pi.guild then b2[#b2 + 1] = "<" .. pi.guild .. ">" end
+    local where = (on and pi.area) and pi.area or (on == false and "Offline" or nil)
+    if where then b2[#b2 + 1] = where end
+    self.l2:SetText(table.concat(b2, " - "))
+    -- invite: not to someone who is offline
+    self.inv:SetEnabled(on ~= false); self.inv:Paint()
+    -- a narrow card (the full view's column): the three buttons get smaller so they fit
+    local cw = self:GetWidth() or 300
+    local narrow = cw > 0 and cw < 232
+    if narrow ~= self.narrow then
+      self.narrow = narrow
+      self.ct:SetWidth(narrow and 66 or 80); self.inv:SetWidth(narrow and 50 or 60); self.sv:SetWidth(narrow and 62 or 72)
+    end
     for _, c in ipairs(self.chipList) do c:Hide() end
     local names = {}
     if S.ServiceNames then local s = S.ServiceNames(who); if type(s) == "table" then names = s elseif type(s) == "string" and s ~= "" then for w in s:gmatch("[^,]+") do names[#names + 1] = S.Trim and S.Trim(w) or w end end end
